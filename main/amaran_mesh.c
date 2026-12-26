@@ -635,7 +635,7 @@ static void post_prov_timer_cb(void *arg) {
 static void pair_watchdog_cb(void *arg) {
     (void)arg;
     lock_state();
-    bool active = (s_pair.state >= AMARAN_PAIR_PROVISIONING && s_pair.state <= AMARAN_PAIR_SUB_GROUP);
+    bool active = amaran_pair_is_active(s_pair.state);
     unlock_state();
     if (active) {
         ESP_LOGW(TAG, "Pairing watchdog timeout");
@@ -940,7 +940,9 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event,
     case ESP_BLE_MESH_PROVISIONER_PROV_LINK_OPEN_EVT:
         ESP_LOGI(TAG, "Provisioning link opened (%s)",
                  param->provisioner_prov_link_open.bearer == ESP_BLE_MESH_PROV_ADV ? "PB-ADV" : "PB-GATT");
-        set_pair_state(AMARAN_PAIR_PROVISIONING, "已建立配网链路，正在交换密钥...");
+        if (s_pair.state == AMARAN_PAIR_PROVISIONING) {
+            set_pair_state(AMARAN_PAIR_PROVISIONING, "已建立配网链路，正在交换密钥...");
+        }
         break;
 
     case ESP_BLE_MESH_PROVISIONER_PROV_LINK_CLOSE_EVT:
@@ -954,10 +956,14 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event,
 
     case ESP_BLE_MESH_PROVISIONER_PROV_COMPLETE_EVT: {
         uint16_t uaddr = param->provisioner_prov_complete.unicast_addr;
+        if (s_pair.state != AMARAN_PAIR_PROVISIONING || uaddr != s_pair.assigned_addr ||
+            memcmp(param->provisioner_prov_complete.device_uuid, s_pair.uuid, sizeof(s_pair.uuid)) != 0) {
+            ESP_LOGW(TAG, "Ignoring unexpected provisioning completion from 0x%04X", uaddr);
+            break;
+        }
         ESP_LOGI(TAG, "PROV_COMPLETE node_idx=%d addr=0x%04X elems=%d",
                  param->provisioner_prov_complete.node_idx, uaddr,
                  param->provisioner_prov_complete.element_num);
-        s_pair.assigned_addr = uaddr;
         s_pair.retries = 0;
 
         // Give Telink lamp 800ms to save keys to flash & enter provisioned ADV RX mode
@@ -1003,10 +1009,27 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event,
     }
 }
 
+static uint32_t pair_config_opcode(amaran_pair_state_t state) {
+    switch (state) {
+    case AMARAN_PAIR_COMP_DATA:  return ESP_BLE_MESH_MODEL_OP_COMPOSITION_DATA_GET;
+    case AMARAN_PAIR_APP_KEY:    return ESP_BLE_MESH_MODEL_OP_APP_KEY_ADD;
+    case AMARAN_PAIR_BIND_MODEL: return ESP_BLE_MESH_MODEL_OP_MODEL_APP_BIND;
+    case AMARAN_PAIR_SUB_GROUP:  return ESP_BLE_MESH_MODEL_OP_MODEL_SUB_ADD;
+    default: return UINT32_MAX;
+    }
+}
+
 static void cfg_cli_cb(esp_ble_mesh_cfg_client_cb_event_t event,
                        esp_ble_mesh_cfg_client_cb_param_t *param) {
+    if (!param || !param->params) return;
     uint32_t opcode = param->params->opcode;
     uint16_t addr   = param->params->ctx.addr;
+
+    lock_state();
+    uint32_t expected_opcode = pair_config_opcode(s_pair.state);
+    uint16_t target_addr = s_pair.assigned_addr;
+    unlock_state();
+    if (expected_opcode == UINT32_MAX || opcode != expected_opcode || addr != target_addr) return;
 
     if (event == ESP_BLE_MESH_CFG_CLIENT_TIMEOUT_EVT) {
         ESP_LOGW(TAG, "Config Client timeout op=0x%04lX addr=0x%04X retry=%d",
@@ -1050,10 +1073,9 @@ static void cfg_cli_cb(esp_ble_mesh_cfg_client_cb_event_t event,
         return;
     }
 
-    s_pair.retries = 0;
-
     if (event == ESP_BLE_MESH_CFG_CLIENT_GET_STATE_EVT &&
         opcode == ESP_BLE_MESH_MODEL_OP_COMPOSITION_DATA_GET) {
+        s_pair.retries = 0;
         struct net_buf_simple *cd = param->status_cb.comp_data_status.composition_data;
         parse_comp_data_page0(cd ? cd->data : NULL, cd ? cd->len : 0, addr);
 
@@ -1068,12 +1090,32 @@ static void cfg_cli_cb(esp_ble_mesh_cfg_client_cb_event_t event,
         esp_ble_mesh_config_client_set_state(&common, &set_state);
     } else if (event == ESP_BLE_MESH_CFG_CLIENT_SET_STATE_EVT) {
         if (opcode == ESP_BLE_MESH_MODEL_OP_APP_KEY_ADD) {
+            const esp_ble_mesh_cfg_app_key_status_cb_t *status = &param->status_cb.appkey_status;
+            if (status->net_idx != NET_KEY_INDEX || status->app_idx != APP_KEY_INDEX) return;
+            if (status->status != 0) {
+                ESP_LOGW(TAG, "AppKey Add rejected by 0x%04X: status=0x%02X", addr, status->status);
+                set_pair_state(AMARAN_PAIR_FAILED, "写入应用密钥失败");
+                return;
+            }
+            s_pair.retries = 0;
             s_pair.bind_idx = 0;
             send_next_model_bind();
         } else if (opcode == ESP_BLE_MESH_MODEL_OP_MODEL_APP_BIND) {
+            if (s_pair.bind_idx >= s_pair.model_count) return;
+            const bind_model_item_t *model = &s_pair.models[s_pair.bind_idx];
+            const esp_ble_mesh_cfg_mod_app_status_cb_t *status = &param->status_cb.model_app_status;
+            if (status->app_idx != APP_KEY_INDEX || status->element_addr != model->elem_addr ||
+                status->company_id != model->cid || status->model_id != model->model_id) return;
+            if (status->status != 0) {
+                ESP_LOGW(TAG, "Model App Bind rejected by 0x%04X: status=0x%02X", addr, status->status);
+                set_pair_state(AMARAN_PAIR_FAILED, "绑定模型失败");
+                return;
+            }
+            s_pair.retries = 0;
             s_pair.bind_idx++;
             send_next_model_bind();
         } else if (opcode == ESP_BLE_MESH_MODEL_OP_MODEL_SUB_ADD) {
+            s_pair.retries = 0;
             s_pair.sub_idx++;
             send_next_model_sub();
         }
@@ -1113,7 +1155,10 @@ static void mesh_poll_task(void *arg) {
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(5000));
     for (;;) {
-        if (s_provisioned && s_pair.state == AMARAN_PAIR_IDLE) {
+        lock_state();
+        bool pairing_active = amaran_pair_is_active(s_pair.state);
+        unlock_state();
+        if (s_provisioned && !pairing_active) {
             amaran_mesh_poll_all();
         }
         vTaskDelay(pdMS_TO_TICKS(POLL_INTERVAL_MS));
@@ -1372,60 +1417,49 @@ static uint16_t alloc_free_unicast_addr(uint8_t slot) {
     return (uint16_t)(0x0002 + slot * 2);
 }
 
-esp_err_t amaran_mesh_pair_auto(int scan_idx) {
-    if (!s_provisioned) return ESP_ERR_INVALID_STATE;
-    amaran_scan_dev_t list[AMARAN_SCAN_MAX_DEVS];
-    int n = amaran_mesh_get_scan_list(list, AMARAN_SCAN_MAX_DEVS);
-    if (scan_idx < 0 || scan_idx >= n) return ESP_ERR_NOT_FOUND;
+enum { PAIR_SLOT_AUTO = -1 };
 
-    // 1. Reuse existing slot if same MAC was paired before
-    int chosen = -1;
+static int select_pair_slot(const amaran_scan_dev_t *dev) {
+    int free_slot = -1;
     for (int i = 0; i < AMARAN_SLOT_COUNT; i++) {
-        if (s_cfg.slot_paired[i] && memcmp(s_cfg.slot_mac[i], list[scan_idx].addr, 6) == 0) {
-            chosen = i;
-            break;
-        }
-    }
-    // 2. Otherwise pick first free slot
-    if (chosen < 0) {
-        for (int i = 0; i < AMARAN_SLOT_COUNT; i++) {
-            if (!s_cfg.slot_paired[i]) {
-                chosen = i;
-                break;
+        if (s_cfg.slot_paired[i]) {
+            if (memcmp(s_cfg.slot_mac[i], dev->addr, sizeof(dev->addr)) == 0) {
+                return i;
             }
+        } else if (free_slot < 0) {
+            free_slot = i;
         }
     }
-    if (chosen < 0) {
+    return free_slot;
+}
+
+static esp_err_t start_pairing_device(int slot, amaran_scan_dev_t *dev) {
+    lock_state();
+    if (amaran_pair_is_active(s_pair.state)) {
+        unlock_state();
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (slot == PAIR_SLOT_AUTO) slot = select_pair_slot(dev);
+    if (slot < 0) {
+        unlock_state();
         set_pair_state(AMARAN_PAIR_FAILED, "已达最大 5 台设备上限，请先移除旧设备");
         return ESP_ERR_NO_MEM;
     }
-    return amaran_mesh_pair_start((uint8_t)chosen, scan_idx);
-}
-
-esp_err_t amaran_mesh_pair_start(uint8_t slot, int scan_idx) {
-    if (!s_provisioned || slot >= AMARAN_SLOT_COUNT) return ESP_ERR_INVALID_ARG;
-
-    amaran_scan_dev_t list[AMARAN_SCAN_MAX_DEVS];
-    int n = amaran_mesh_get_scan_list(list, AMARAN_SCAN_MAX_DEVS);
-    if (scan_idx < 0 || scan_idx >= n) return ESP_ERR_NOT_FOUND;
-
-    amaran_scan_dev_t dev = list[scan_idx];
     uint16_t target_addr = alloc_free_unicast_addr(slot);
 
-    lock_state();
     memset(&s_pair, 0, sizeof(s_pair));
     s_pair.state         = AMARAN_PAIR_PROVISIONING;
     s_pair.target_slot   = slot;
     s_pair.assigned_addr = target_addr;
-    memcpy(s_pair.uuid, dev.uuid, 16);
-    memcpy(s_pair.addr, dev.addr, 6);
+    memcpy(s_pair.uuid, dev->uuid, sizeof(dev->uuid));
+    memcpy(s_pair.addr, dev->addr, sizeof(dev->addr));
     s_pair.detected_kind = AMARAN_KIND_UNKNOWN;
-    snprintf(s_pair.ble_name, sizeof(s_pair.ble_name), "%s", dev.name);
-    if (dev.name[0]) {
-        snprintf(s_pair.device_label, sizeof(s_pair.device_label), "%s", dev.name);
+    snprintf(s_pair.ble_name, sizeof(s_pair.ble_name), "%s", dev->name);
+    if (dev->name[0]) {
+        snprintf(s_pair.device_label, sizeof(s_pair.device_label), "%s", dev->name);
     } else {
         snprintf(s_pair.device_label, sizeof(s_pair.device_label), "Sidus %02X%02X",
-                 dev.addr[4], dev.addr[5]);
+                 dev->addr[4], dev->addr[5]);
     }
     snprintf(s_pair.status_msg, sizeof(s_pair.status_msg), "正在配网 %s -> 0x%04X...",
              s_pair.device_label, target_addr);
@@ -1438,8 +1472,8 @@ esp_err_t amaran_mesh_pair_start(uint8_t slot, int scan_idx) {
     if (bt_mesh_provisioner_get_node_with_addr(target_addr) != NULL) {
         esp_ble_mesh_provisioner_delete_node_with_addr(target_addr);
     }
-    if (bt_mesh_provisioner_get_node_with_uuid(dev.uuid) != NULL) {
-        esp_ble_mesh_provisioner_delete_node_with_uuid(dev.uuid);
+    if (bt_mesh_provisioner_get_node_with_uuid(dev->uuid) != NULL) {
+        esp_ble_mesh_provisioner_delete_node_with_uuid(dev->uuid);
     }
 
     if (s_pair_watchdog) {
@@ -1448,17 +1482,48 @@ esp_err_t amaran_mesh_pair_start(uint8_t slot, int scan_idx) {
     }
 
     ESP_LOGI(TAG, "Starting Provisioning: slot=%d addr=0x%04X bearer=%s MAC=%02X:%02X:%02X:%02X:%02X:%02X",
-             slot, target_addr, (dev.bearer == ESP_BLE_MESH_PROV_ADV) ? "PB-ADV" : "PB-GATT",
-             dev.addr[0], dev.addr[1], dev.addr[2], dev.addr[3], dev.addr[4], dev.addr[5]);
+             slot, target_addr, (dev->bearer == ESP_BLE_MESH_PROV_ADV) ? "PB-ADV" : "PB-GATT",
+             dev->addr[0], dev->addr[1], dev->addr[2], dev->addr[3], dev->addr[4], dev->addr[5]);
 
     esp_err_t err = esp_ble_mesh_provisioner_prov_device_with_addr(
-        dev.uuid, dev.addr, (esp_ble_mesh_addr_type_t)dev.addr_type,
-        (esp_ble_mesh_prov_bearer_t)dev.bearer, dev.oob_info, target_addr);
+        dev->uuid, dev->addr, (esp_ble_mesh_addr_type_t)dev->addr_type,
+        (esp_ble_mesh_prov_bearer_t)dev->bearer, dev->oob_info, target_addr);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "prov_device_with_addr failed: %s", esp_err_to_name(err));
         set_pair_state(AMARAN_PAIR_FAILED, "发起蓝牙配网失败，请重试");
     }
     return err;
+}
+
+esp_err_t amaran_mesh_pair_auto_by_uuid(const uint8_t uuid[AMARAN_SCAN_UUID_LEN]) {
+    if (!uuid) return ESP_ERR_INVALID_ARG;
+    if (!s_provisioned) return ESP_ERR_INVALID_STATE;
+
+    amaran_scan_dev_t list[AMARAN_SCAN_MAX_DEVS];
+    int count = amaran_mesh_get_scan_list(list, AMARAN_SCAN_MAX_DEVS);
+    for (int i = 0; i < count; i++) {
+        if (memcmp(list[i].uuid, uuid, sizeof(list[i].uuid)) == 0) {
+            return start_pairing_device(PAIR_SLOT_AUTO, &list[i]);
+        }
+    }
+    return ESP_ERR_NOT_FOUND;
+}
+
+static esp_err_t pair_scanned_index(int slot, int scan_idx) {
+    amaran_scan_dev_t list[AMARAN_SCAN_MAX_DEVS];
+    int count = amaran_mesh_get_scan_list(list, AMARAN_SCAN_MAX_DEVS);
+    if (scan_idx < 0 || scan_idx >= count) return ESP_ERR_NOT_FOUND;
+    return start_pairing_device(slot, &list[scan_idx]);
+}
+
+esp_err_t amaran_mesh_pair_auto(int scan_idx) {
+    if (!s_provisioned) return ESP_ERR_INVALID_STATE;
+    return pair_scanned_index(PAIR_SLOT_AUTO, scan_idx);
+}
+
+esp_err_t amaran_mesh_pair_start(uint8_t slot, int scan_idx) {
+    if (!s_provisioned || slot >= AMARAN_SLOT_COUNT) return ESP_ERR_INVALID_ARG;
+    return pair_scanned_index(slot, scan_idx);
 }
 
 void amaran_mesh_pair_cancel(void) {

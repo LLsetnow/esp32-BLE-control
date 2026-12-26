@@ -2544,6 +2544,8 @@ static lv_obj_t *s_scan_status_lbl = NULL;
 static lv_timer_t *s_scan_ui_timer = NULL;
 static amaran_pair_state_t s_last_pair_state = AMARAN_PAIR_IDLE;
 static uint32_t s_last_scan_sig = 0;
+// Each button's UUID stays valid until its row is deleted on the LVGL thread.
+static uint8_t s_scan_button_uuid[AMARAN_SCAN_MAX_DEVS][AMARAN_SCAN_UUID_LEN];
 
 static void close_scan_modal(void);
 static void refresh_scan_modal_ui(bool force_list);
@@ -2573,8 +2575,8 @@ static void on_scan_rescan_click(lv_event_t *e) {
 }
 
 static void on_scan_pair_btn_click(lv_event_t *e) {
-    int scan_idx = (int)(intptr_t)lv_event_get_user_data(e);
-    esp_err_t err = amaran_mesh_pair_auto(scan_idx);
+    const uint8_t *uuid = lv_event_get_user_data(e);
+    esp_err_t err = amaran_mesh_pair_auto_by_uuid(uuid);
     if (err != ESP_OK) {
         ui_console_show_toast("启动配对失败，请重新扫描");
     }
@@ -2600,13 +2602,16 @@ static void refresh_scan_modal_ui(bool force_list) {
     }
     s_last_pair_state = ps.state;
 
-    bool pairing_busy = (ps.state >= AMARAN_PAIR_PROVISIONING && ps.state <= AMARAN_PAIR_SUB_GROUP);
+    bool pairing_busy = amaran_pair_is_active(ps.state);
 
     amaran_scan_dev_t list[AMARAN_SCAN_MAX_DEVS];
     int count = amaran_mesh_get_scan_list(list, AMARAN_SCAN_MAX_DEVS);
 
     uint32_t sig = ((uint32_t)ps.state << 24) ^ ((uint32_t)count << 16);
     for (int i = 0; i < count; i++) {
+        for (size_t j = 0; j < sizeof(list[i].uuid); j++) {
+            sig = (sig ^ list[i].uuid[j]) * 16777619u;
+        }
         sig ^= ((uint32_t)list[i].addr[4] << 8) | list[i].addr[5];
         sig ^= ((uint32_t)(uint8_t)list[i].rssi << ((i & 3) * 8));
         sig ^= (uint32_t)list[i].name[0];
@@ -2718,7 +2723,8 @@ static void refresh_scan_modal_ui(bool force_list) {
         lv_obj_set_style_bg_color(pb, COL_AMBER, 0);
         lv_obj_set_style_bg_opa(pb, LV_OPA_COVER, 0);
         lv_obj_add_flag(pb, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(pb, on_scan_pair_btn_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        memcpy(s_scan_button_uuid[i], d->uuid, sizeof(d->uuid));
+        lv_obj_add_event_cb(pb, on_scan_pair_btn_click, LV_EVENT_CLICKED, s_scan_button_uuid[i]);
 
         lv_obj_t *pbl = lv_label_create(pb);
         lv_label_set_text(pbl, "配对");

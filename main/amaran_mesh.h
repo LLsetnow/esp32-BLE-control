@@ -7,6 +7,7 @@
 
 #define AMARAN_SLOT_COUNT     5
 #define AMARAN_SCAN_MAX_DEVS  12
+#define AMARAN_SCAN_UUID_LEN  16
 
 typedef enum {
     AMARAN_KIND_RGB_CCT = 0, // Full-color RGBWW (CCT + HSI + Wheel + FX)
@@ -44,7 +45,7 @@ typedef struct {
 
 typedef struct {
     bool     used;
-    uint8_t  uuid[16];
+    uint8_t  uuid[AMARAN_SCAN_UUID_LEN];
     uint8_t  addr[6];
     uint8_t  addr_type;
     uint16_t oob_info;
@@ -64,6 +65,10 @@ typedef enum {
     AMARAN_PAIR_DONE,
     AMARAN_PAIR_FAILED,
 } amaran_pair_state_t;
+
+static inline bool amaran_pair_is_active(amaran_pair_state_t state) {
+    return state >= AMARAN_PAIR_PROVISIONING && state <= AMARAN_PAIR_SUB_GROUP;
+}
 
 typedef struct {
     amaran_pair_state_t state;
@@ -95,6 +100,7 @@ esp_err_t amaran_mesh_scan_start(void);
 esp_err_t amaran_mesh_scan_stop(void);
 bool amaran_mesh_is_scanning(void);
 int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count);
+esp_err_t amaran_mesh_pair_auto_by_uuid(const uint8_t uuid[AMARAN_SCAN_UUID_LEN]);
 esp_err_t amaran_mesh_pair_auto(int scan_idx);
 esp_err_t amaran_mesh_pair_start(uint8_t slot, int scan_idx);
 void amaran_mesh_pair_cancel(void);
