@@ -1,0 +1,33 @@
+file(GLOB FONT_SRCS "fonts/*.c")
+
+idf_component_register(
+    SRCS
+        "main.c"
+        "ch422g_io.c"
+        "gt911_touch.c"
+        "fixture_model.c"
+        "amaran_telink.c"
+        "amaran_mesh.c"
+        "ble_mock_driver.c"
+        "display_lvgl.c"
+        "ui_console.c"
+        "debug_bridge.c"
+        ${FONT_SRCS}
+    INCLUDE_DIRS "."
+    PRIV_INCLUDE_DIRS
+        "${IDF_PATH}/components/bt/esp_ble_mesh/core/include"
+        "${IDF_PATH}/components/bt/esp_ble_mesh/core"
+        "${IDF_PATH}/components/bt/esp_ble_mesh/common/include"
+    REQUIRES
+        bt
+        esp_lcd
+        esp_driver_i2c
+        esp_driver_gpio
+        esp_driver_usb_serial_jtag
+        esp_timer
+        nvs_flash
+        lvgl
+)
+
+# Zero-IDF-patch status snoop hook for Telink 0x26 replies addressed to 0x0001
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=bt_mesh_generic_net_recv")

@@ -1,0 +1,110 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "esp_err.h"
+#include "amaran_telink.h"
+
+#define AMARAN_SLOT_COUNT     5
+#define AMARAN_SCAN_MAX_DEVS  12
+
+typedef enum {
+    AMARAN_KIND_RGB_CCT = 0, // Full-color RGBWW (CCT + HSI + Wheel + FX)
+    AMARAN_KIND_BI_COLOR = 1, // Dual-color Bi-Color (CCT + FX)
+    AMARAN_KIND_UNKNOWN = 2,
+} amaran_light_kind_t;
+
+typedef struct {
+    bool configured;
+    bool local_prov;                        // true = auto-generated standalone Provisioner keys
+    uint8_t net_key[16];
+    uint8_t app_key[16];
+    uint32_t iv_index;
+    uint32_t seq_base;                      // Persisted BLE Mesh sequence base
+    uint16_t node_addr;                     // ESP32 own unicast addr (default 0x0001)
+    bool slot_paired[AMARAN_SLOT_COUNT];    // Whether slot has a real paired/configured device
+    uint16_t slot_addr[AMARAN_SLOT_COUNT];  // Unicast addrs (0 = unpaired)
+    uint8_t slot_kind[AMARAN_SLOT_COUNT];   // amaran_light_kind_t
+    uint8_t slot_mac[AMARAN_SLOT_COUNT][6]; // Device MAC for dedup/re-pair
+    char slot_name[AMARAN_SLOT_COUNT][32];  // Auto-detected or custom name
+} amaran_mesh_cfg_t;
+
+typedef struct {
+    bool bt_ready;
+    bool configured;
+    bool provisioned;
+    bool local_prov;
+    bool scanning;
+    uint16_t node_addr;
+    uint32_t iv_index;
+    uint32_t tx_count;
+    uint32_t tx_err_count;
+    uint32_t rx_snoop_count;
+} amaran_mesh_stats_t;
+
+typedef struct {
+    bool     used;
+    uint8_t  uuid[16];
+    uint8_t  addr[6];
+    uint8_t  addr_type;
+    uint16_t oob_info;
+    uint8_t  bearer;        // 1=PB-ADV, 2=PB-GATT
+    int8_t   rssi;
+    uint32_t last_seen_ms;
+    char     name[32];      // BLE local name if seen, otherwise empty
+} amaran_scan_dev_t;
+
+typedef enum {
+    AMARAN_PAIR_IDLE = 0,
+    AMARAN_PAIR_PROVISIONING,
+    AMARAN_PAIR_COMP_DATA,
+    AMARAN_PAIR_APP_KEY,
+    AMARAN_PAIR_BIND_MODEL,
+    AMARAN_PAIR_SUB_GROUP,
+    AMARAN_PAIR_DONE,
+    AMARAN_PAIR_FAILED,
+} amaran_pair_state_t;
+
+typedef struct {
+    amaran_pair_state_t state;
+    uint8_t  target_slot;
+    uint16_t assigned_addr;
+    uint8_t  detected_kind; // amaran_light_kind_t
+    char     device_label[40];
+    char     status_msg[80];
+} amaran_pair_status_t;
+
+typedef void (*amaran_status_cb_t)(uint16_t src_addr, int8_t rssi, const amaran_status_t *st);
+
+esp_err_t amaran_mesh_init(amaran_status_cb_t status_cb);
+bool amaran_mesh_is_ready(void);
+void amaran_mesh_get_stats(amaran_mesh_stats_t *out);
+const amaran_mesh_cfg_t *amaran_mesh_get_cfg(void);
+
+// Runtime NVS key management
+esp_err_t amaran_mesh_set_keys(const uint8_t net_key[16], const uint8_t app_key[16],
+                               uint32_t iv_index, uint16_t node_addr);
+esp_err_t amaran_mesh_set_slot(uint8_t slot, uint16_t unicast_addr, const char *opt_name);
+bool amaran_mesh_confirm_color(uint8_t slot, uint16_t addr);
+esp_err_t amaran_mesh_unpair_slot(uint8_t slot);
+esp_err_t amaran_mesh_unpair_all(void);
+esp_err_t amaran_mesh_clear_keys(void);
+
+// Standalone BLE Mesh Provisioner: scan & one-tap auto-slot pair
+esp_err_t amaran_mesh_scan_start(void);
+esp_err_t amaran_mesh_scan_stop(void);
+bool amaran_mesh_is_scanning(void);
+int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count);
+esp_err_t amaran_mesh_pair_auto(int scan_idx);
+esp_err_t amaran_mesh_pair_start(uint8_t slot, int scan_idx);
+void amaran_mesh_pair_cancel(void);
+void amaran_mesh_get_pair_status(amaran_pair_status_t *out);
+
+// Real Telink 1-byte 0x26 BLE Mesh TX commands
+esp_err_t amaran_mesh_send_onoff(uint16_t dst, bool on);
+esp_err_t amaran_mesh_send_brightness(uint16_t dst, uint8_t pct);
+esp_err_t amaran_mesh_send_cct(uint16_t dst, uint16_t kelvin, uint8_t pct, int gm_neg100_pos100);
+esp_err_t amaran_mesh_send_hsi(uint16_t dst, uint16_t hue_deg, uint8_t sat_pct, uint8_t pct);
+esp_err_t amaran_mesh_send_status_req(uint16_t dst);
+void amaran_mesh_poll_all(void);
+void amaran_mesh_schedule_refresh(void);
