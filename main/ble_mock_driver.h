@@ -1,0 +1,30 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "fixture_model.h"
+#include "amaran_telink.h"
+
+typedef enum {
+    BLE_CMD_FIXTURE_UPDATE = 0,
+    BLE_CMD_MASTER_SYNC,
+    BLE_CMD_BLACKOUT,
+    BLE_CMD_SCENE_APPLY,
+    BLE_CMD_SCENE_SAVE,
+    BLE_CMD_FLASH_TEST,
+    BLE_CMD_RECONNECT_ALL,
+    BLE_CMD_SYS_INFO,
+} ble_cmd_type_t;
+
+void ble_mock_driver_start(void);
+
+// Throttle window: 60ms coalescing when throttle_slot >= 0; immediate when throttle_slot < 0
+void ble_mock_emit_fixture(const fixture_t *f, const char *action_desc, int throttle_slot);
+void ble_mock_emit_master(uint8_t master_dimmer, bool immediate);
+void ble_mock_emit_blackout(bool active);
+void ble_mock_emit_scene_apply(const scene_t *sc);
+void ble_mock_emit_scene_save(const scene_t *sc);
+void ble_mock_emit_flash_test(const fixture_t *f);
+void ble_mock_emit_reconnect(bool finished);
+void ble_mock_emit_sys(const char *msg);
+void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_status_t *st);

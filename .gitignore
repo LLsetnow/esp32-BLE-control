@@ -1,0 +1,15 @@
+build/
+debug_captures/
+managed_components/
+sdkconfig
+sdkconfig.old
+dependencies.lock
+.DS_Store
+__pycache__/
+.venv/
+.env
+.env.*
+*.db
+*.sqlite
+*.sqlite3
+*.log
