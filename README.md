@@ -6,6 +6,15 @@
 - 推子台显示已配对灯具，提供独立推子和总控推子。设置页可扫描和配对灯具，并查看节点状态。
 - 控灯页顶部显示当前采用的艾蒙拉型号。点击型号可手动指定，也可以切回「自动识别」。
 
+## 蓝牙扫描与品牌识别
+
+点击「添加蓝牙新灯」查看附近的设备。扫描时控制板会请求蓝牙扫描响应，退出扫描后恢复常规 Mesh 监听。查看品牌无需重置灯具。
+
+- 艾蒙拉根据品牌、可识别的系列名称或本机保存的完整地址和型号显示。仅匹配 Sidus 广播特征时显示 Sidus Mesh。只有识别为艾蒙拉或 Sidus 且正在广播配网信息的设备可以发起配对。
+- 神牛 [ML100Bi](https://godox.com/product-a/LED/ML100Bi.html) 为双色温灯，范围 2800–6500 K。明确广播型号时自动显示。通用名称 `GD_LED` 只能确定品牌，请先核对灯具菜单中的 MAC Code，再点击「设为 ML100Bi」。控制板按完整 MAC 在本地 NVS 的 `ml100bi_v1` 中保存确认结果，重启后有效，「清除型号」可撤销。该操作不占配对槽位。
+- 神牛目前支持发现和型号显示，尚未接入配对、开关、亮度或色温控制。普通 Mesh 设备、品牌信息缺失或冲突的设备显示「品牌待确认」，无法进入 Sidus 配对。蓝牙地址前缀、Mesh 服务和 Telink 公司代码可能被多个品牌共用。
+- 串口调试可用 `MESH SCAN ON`、`MESH SCAN LIST`、`MESH SCAN OFF` 查看品牌、型号和配对条件，`MESH SLOTS` 查看本机已登记节点。不要公开含设备地址的日志。
+
 ## 艾蒙拉型号与调色范围
 
 固件从配对时的蓝牙名称或导入的灯名识别型号。启动时会用前 5 秒的蓝牙广播尝试补全已配对、名称为空的节点，要求设备地址匹配且广播包含可识别的完整名称。型号表见 [amaran_profile.c](main/amaran_profile.c)。
@@ -45,6 +54,8 @@
 在项目根目录运行型号识别、微调边界、在线状态、排序和 Telink 编解码测试。
 
 ```sh
+cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_fixture_identity.c main/fixture_identity.c main/amaran_profile.c -o /tmp/test_fixture_identity
+/tmp/test_fixture_identity
 cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_amaran.c main/amaran_profile.c main/amaran_telink.c -o /tmp/test_amaran
 /tmp/test_amaran
 cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_slider_steps.c main/amaran_profile.c -o /tmp/test_slider_steps
@@ -77,7 +88,7 @@ idf.py build
 idf.py -p "$SERIAL_PORT" flash monitor
 ```
 
-在灯具机身执行蓝牙重置，然后在控灯台点击「添加蓝牙新灯」扫描与配对。通过串口工具可查看状态或保存板载画面。
+如需重新配对已入网的艾蒙拉灯具，可在灯具机身执行蓝牙重置，然后在控灯台点击「添加蓝牙新灯」扫描与配对。通过串口工具可查看状态或保存板载画面。
 
 ```sh
 python3 tools/debug_console.py --port "$SERIAL_PORT" --state --output screen.png

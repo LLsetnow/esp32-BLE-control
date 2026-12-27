@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "amaran_telink.h"
-#include "amaran_profile.h"
+#include "fixture_identity.h"
 
 #define AMARAN_SLOT_COUNT     5
 #define AMARAN_SCAN_MAX_DEVS  12
@@ -44,7 +44,10 @@ typedef struct {
     uint8_t  addr[6];
     uint8_t  addr_type;
     uint16_t oob_info;
-    uint8_t  bearer;        // 1=PB-ADV, 2=PB-GATT
+    bool sidus_report;
+    fixture_identity_t identity;
+    bool paired;
+    uint8_t  bearer;        // 0=discovery only, 1=PB-ADV, 2=PB-GATT
     int8_t   rssi;
     uint32_t last_seen_ms;
     char     name[32];      // BLE local name if seen, otherwise empty
@@ -98,6 +101,7 @@ esp_err_t amaran_mesh_clear_keys(void);
 esp_err_t amaran_mesh_scan_start(void);
 esp_err_t amaran_mesh_scan_stop(void);
 bool amaran_mesh_is_scanning(void);
+esp_err_t amaran_mesh_confirm_ml100bi(const uint8_t addr[6], bool confirm);
 int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count);
 esp_err_t amaran_mesh_pair_auto_by_uuid(const uint8_t uuid[AMARAN_SCAN_UUID_LEN]);
 esp_err_t amaran_mesh_pair_auto(int scan_idx);

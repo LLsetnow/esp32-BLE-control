@@ -8,6 +8,7 @@ idf_component_register(
         "fixture_model.c"
         "amaran_telink.c"
         "amaran_profile.c"
+        "fixture_identity.c"
         "amaran_mesh.c"
         "ble_mock_driver.c"
         "display_lvgl.c"
@@ -32,3 +33,6 @@ idf_component_register(
 
 # Zero-IDF-patch status snoop hook for Telink 0x26 replies addressed to 0x0001
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=bt_mesh_generic_net_recv")
+
+# IDF 6.1.1 exposes the scan interval/window but not the scan type.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=bt_le_scan_start")
