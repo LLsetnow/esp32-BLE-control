@@ -272,9 +272,15 @@ static void init_gradient_textures(void) {
 // ============================================================================
 static lv_obj_t *s_root = NULL;
 static lv_obj_t *s_top_bar = NULL;
-static lv_obj_t *s_tab_btns[4] = {0};
+static lv_obj_t *s_tab_indicator;
+static int32_t s_tab_x[4];
+static const int32_t TAB_WIDTHS[] = {64, 78, 64, 64};
+static lv_style_transition_dsc_t s_feedback;
+static bool s_nav_pending;
+static bool s_selection_pending;
 static lv_obj_t *s_tab_labels[4] = {0};
-static lv_obj_t *s_tab_bars[4] = {0};
+static lv_obj_t *s_cards[FIXTURE_COUNT];
+static lv_obj_t *s_control_panel;
 static lv_obj_t *s_master_badge = NULL;
 static lv_obj_t *s_master_badge_lbl = NULL;
 static lv_obj_t *s_ble_dot = NULL;
@@ -352,6 +358,7 @@ static scene_press_ctx_t s_scene_press[SCENE_COUNT];
 // Forward declarations
 static void render_screen(void);
 static void render_control_page(void);
+static void render_control_panel(void);
 static void render_mixer_page(void);
 static void render_scenes_page(void);
 static void render_settings_page(void);
@@ -361,12 +368,8 @@ static void update_header_ui(void);
 // Helper: Clean Box Style Reset
 // ============================================================================
 static void style_clean_box(lv_obj_t *obj) {
-    lv_obj_set_style_pad_all(obj, 0, 0);
-    lv_obj_set_style_border_width(obj, 0, 0);
-    lv_obj_set_style_radius(obj, 0, 0);
-    lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_shadow_width(obj, 0, 0);
-    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_scrollable(obj, false);
 }
 
 static lv_obj_t *create_fixture_name_label(lv_obj_t *parent, const fixture_t *f,
@@ -394,10 +397,8 @@ static const char *fixture_kind_label(const fixture_t *f) {
     }
 }
 
-static void clear_page_refs(void) {
+static void clear_panel_refs(void) {
     s_model_picker = NULL;
-    memset(s_card_bars, 0, sizeof(s_card_bars));
-    memset(s_card_metas, 0, sizeof(s_card_metas));
     s_flash_main = s_flash_sub = NULL;
     s_val_int = s_fill_int = NULL;
     s_val_cct = s_thumb_cct = NULL;
@@ -407,6 +408,15 @@ static void clear_page_refs(void) {
     s_val_fxspd = s_fill_fxspd = NULL;
     s_val_model_int = s_fill_model_int = NULL;
     s_wheel_cursor = s_wheel_swatch = s_wheel_val_h = s_wheel_val_s = NULL;
+}
+
+static void clear_page_refs(void) {
+    clear_panel_refs();
+    s_control_panel = NULL;
+    s_selection_pending = false;
+    memset(s_cards, 0, sizeof(s_cards));
+    memset(s_card_bars, 0, sizeof(s_card_bars));
+    memset(s_card_metas, 0, sizeof(s_card_metas));
     memset(s_mix_val, 0, sizeof(s_mix_val));
     memset(s_mix_sub, 0, sizeof(s_mix_sub));
     memset(s_mix_fill, 0, sizeof(s_mix_fill));
@@ -428,6 +438,29 @@ static void clear_page_refs(void) {
 // ============================================================================
 // Toast, Flash Burst, Dimming & Blackout Pulse
 // ============================================================================
+// Only interpolate visual properties. LVGL cancels animations on object deletion.
+// A new gesture always takes over from the current on-screen position.
+static void move_x(void *obj, int32_t x) { lv_obj_set_x(obj, x); }
+static void move_y(void *obj, int32_t y) { lv_obj_set_y(obj, y); }
+static void size_x(void *obj, int32_t width) { lv_obj_set_width(obj, width); }
+static void size_y(void *obj, int32_t height) { lv_obj_set_height(obj, height); }
+
+static void tween(lv_obj_t *obj, lv_anim_exec_xcb_t apply, int32_t from, int32_t to, uint32_t ms) {
+    lv_anim_delete(obj, apply);
+    if (!ms || from == to) {
+        apply(obj, to);
+        return;
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, obj);
+    lv_anim_set_exec_cb(&a, apply);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_duration(&a, ms);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
 static void toast_hide_cb(lv_timer_t *t) {
     (void)t;
     if (s_toast_box) lv_obj_add_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
@@ -442,6 +475,7 @@ void ui_console_show_toast(const char *msg) {
     lv_label_set_text(s_toast_lbl, msg);
     lv_obj_clear_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_toast_box);
+    tween(s_toast_box, move_y, 0, -14, 150);
     if (s_toast_timer) {
         lv_timer_delete(s_toast_timer);
     }
@@ -526,12 +560,38 @@ static void format_int_display(const fixture_t *f, char *buf, size_t len) {
     }
 }
 
+// A full page can take longer to draw than the animation itself. Start the
+// small transitions after that frame, coalescing rapid changes to the latest target.
+static void after_page_draw(lv_event_t *e) {
+    (void)e;
+    if (s_nav_pending) {
+        s_nav_pending = false;
+        int tab = g_console.active_tab;
+        tween(s_tab_indicator, move_x, lv_obj_get_style_x(s_tab_indicator, 0), s_tab_x[tab], 185);
+        tween(s_tab_indicator, size_x, lv_obj_get_style_width(s_tab_indicator, 0), TAB_WIDTHS[tab] - 20, 185);
+    }
+    if (s_selection_pending) {
+        s_selection_pending = false;
+        for (int i = 0; i < FIXTURE_COUNT; ++i) {
+            if (s_cards[i]) lv_obj_set_checked(s_cards[i], i == g_console.selected_fixture_id);
+        }
+    }
+}
+
 static void update_header_ui(void) {
-    for (int i = 0; i < 4; i++) {
-        bool act = ((int)g_console.active_tab == i);
-        lv_obj_set_style_text_color(s_tab_labels[i], act ? COL_TEXT_MAIN : COL_TEXT_MUTED, 0);
-        if (act) lv_obj_clear_flag(s_tab_bars[i], LV_OBJ_FLAG_HIDDEN);
-        else     lv_obj_add_flag(s_tab_bars[i], LV_OBJ_FLAG_HIDDEN);
+    static int last_tab = -1;
+    int tab = g_console.active_tab;
+    if (tab != last_tab) {
+        for (int i = 0; i < 4; i++) {
+            lv_obj_set_style_text_color(s_tab_labels[i], tab == i ? COL_TEXT_MAIN : COL_TEXT_MUTED, 0);
+        }
+        if (last_tab < 0) {
+            lv_obj_set_x(s_tab_indicator, s_tab_x[tab]);
+            lv_obj_set_width(s_tab_indicator, TAB_WIDTHS[tab] - 20);
+        } else {
+            s_nav_pending = true;
+        }
+        last_tab = tab;
     }
 
     if (g_console.master_dimmer < 100) {
@@ -647,6 +707,7 @@ static int slider_value(lv_event_t *e, int current, int min, int max,
 }
 
 static void bind_step_button(lv_obj_t *btn, lv_event_cb_t cb, int direction) {
+    lv_obj_set_style_transition(btn, &s_feedback, 0);
     void *data = (void *)(intptr_t)direction;
     lv_obj_add_event_cb(btn, cb, LV_EVENT_PRESSED, data);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_LONG_PRESSED, data);
@@ -721,21 +782,34 @@ static lv_obj_t *create_slider_track(lv_obj_t *parent, int width, int height,
     return track;
 }
 
-static void position_thumb_x(lv_obj_t *thumb, int32_t track_w, float ratio) {
+// Ease taps and button steps. During a drag, bypass easing and cancel any remaining motion.
+static uint32_t slider_motion(lv_event_t *e) {
+    return e && lv_event_get_code(e) != LV_EVENT_PRESSING ? 78 : 0;
+}
+
+static void fill_width(lv_event_t *e, lv_obj_t *fill, int32_t width) {
+    if (fill) tween(fill, size_x, lv_obj_get_style_width(fill, 0), width, slider_motion(e));
+}
+
+static void fill_height(lv_event_t *e, lv_obj_t *fill, int32_t height) {
+    if (fill) tween(fill, size_y, lv_obj_get_style_height(fill, 0), height, slider_motion(e));
+}
+
+static void position_thumb_x(lv_event_t *e, lv_obj_t *thumb, int32_t track_w, float ratio) {
     if (!thumb) return;
     int32_t x = (int32_t)lroundf(ratio * (float)(track_w - 6));
     if (x < 1) x = 1;
     if (x > track_w - 6) x = track_w - 6;
-    lv_obj_set_x(thumb, x);
+    tween(thumb, move_x, lv_obj_get_style_x(thumb, 0), x, slider_motion(e));
 }
 
-static void position_cap_y(lv_obj_t *cap, int32_t track_h, float ratio) {
+static void position_cap_y(lv_event_t *e, lv_obj_t *cap, int32_t track_h, float ratio) {
     if (!cap) return;
     int32_t cap_h = 16;
     int32_t y = (int32_t)lroundf((1.0f - ratio) * (float)(track_h - cap_h));
     if (y < 0) y = 0;
     if (y > track_h - cap_h) y = track_h - cap_h;
-    lv_obj_set_y(cap, y);
+    tween(cap, move_y, lv_obj_get_style_y(cap, 0), y, slider_motion(e));
 }
 
 // ============================================================================
@@ -743,9 +817,8 @@ static void position_cap_y(lv_obj_t *cap, int32_t track_h, float ratio) {
 // ============================================================================
 static void on_card_click(lv_event_t *e) {
     uint8_t fid = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
-    if (fid >= FIXTURE_COUNT) return;
-    g_console.selected_fixture_id = fid;
-    render_control_page();
+    if (fid >= FIXTURE_COUNT || g_console.selected_fixture_id == fid) return;
+    ui_console_select_fixture(fid);
 }
 
 static void on_fixture_pwr_click(lv_event_t *e) {
@@ -765,7 +838,8 @@ static void on_mode_click(lv_event_t *e) {
                      (mode == LIGHT_MODE_HSI ? "切换模式 -> HSI" :
                      (mode == LIGHT_MODE_WHEEL ? "切换模式 -> 色轮" : "切换模式 -> FX"));
     ble_mock_emit_fixture(f, ms, -1);
-    render_control_page();
+    sync_card_preview(f);
+    render_control_panel();
 }
 
 static void on_slider_int_touch(lv_event_t *e) {
@@ -776,7 +850,7 @@ static void on_slider_int_touch(lv_event_t *e) {
     f->intensity = val;
 
     int32_t max_w = lv_obj_get_width(track) - 2;
-    if (s_fill_int) lv_obj_set_width(s_fill_int, (int32_t)((val * max_w) / 100));
+    fill_width(e, s_fill_int, (int32_t)((val * max_w) / 100));
     if (s_val_int) {
         char buf[36];
         format_int_display(f, buf, sizeof(buf));
@@ -862,7 +936,7 @@ static void on_slider_cct_touch(lv_event_t *e) {
     f->cct = (uint16_t)val;
 
     float snapped = (float)(val - profile->min_k) / span;
-    position_thumb_x(s_thumb_cct, GRAD_W, snapped);
+    position_thumb_x(e, s_thumb_cct, GRAD_W, snapped);
     if (s_val_cct) {
         char buf[16];
         snprintf(buf, sizeof(buf), "%uK", f->cct);
@@ -889,7 +963,7 @@ static void on_slider_gm_touch(lv_event_t *e) {
     if (val == f->gm) return;
     f->gm = (int8_t)val;
 
-    position_thumb_x(s_thumb_gm, GRAD_W, (float)(val + 100) / 200.0f);
+    position_thumb_x(e, s_thumb_gm, GRAD_W, (float)(val + 100) / 200.0f);
     char txt[24];
     format_gm(f, txt, sizeof(txt));
     if (s_val_gm) lv_label_set_text(s_val_gm, txt);
@@ -904,7 +978,7 @@ static void on_slider_hue_touch(lv_event_t *e) {
     if (val == f->hue) return;
     f->hue = val;
 
-    position_thumb_x(s_thumb_hue, GRAD_W, (float)val / 360.0f);
+    position_thumb_x(e, s_thumb_hue, GRAD_W, (float)val / 360.0f);
     if (s_val_hue) {
         char buf[16];
         snprintf(buf, sizeof(buf), "%u°", val);
@@ -925,7 +999,7 @@ static void on_slider_sat_touch(lv_event_t *e) {
     if (val == f->sat) return;
     f->sat = val;
 
-    if (s_fill_sat) lv_obj_set_width(s_fill_sat, (int32_t)((val * (GRAD_W - 2)) / 100));
+    fill_width(e, s_fill_sat, (int32_t)((val * (GRAD_W - 2)) / 100));
     if (s_val_sat) {
         char buf[16];
         snprintf(buf, sizeof(buf), "%u%%", val);
@@ -966,7 +1040,7 @@ static void on_slider_fxspd_touch(lv_event_t *e) {
     if (val == f->fx_speed) return;
     f->fx_speed = val;
 
-    if (s_fill_fxspd) lv_obj_set_width(s_fill_fxspd, (int32_t)(((val - 1) * (GRAD_W - 2)) / 9));
+    fill_width(e, s_fill_fxspd, (int32_t)(((val - 1) * (GRAD_W - 2)) / 9));
     if (s_val_fxspd) {
         char buf[16];
         snprintf(buf, sizeof(buf), "Lv.%u", val);
@@ -1063,7 +1137,7 @@ static void on_slider_model_int_touch(lv_event_t *e) {
     if (val > 0 && !f->model_on) f->model_on = true;
 
     int32_t w = lv_obj_get_width(track) - 2;
-    if (s_fill_model_int) lv_obj_set_width(s_fill_model_int, (val * w) / 100);
+    fill_width(e, s_fill_model_int, (val * w) / 100);
     if (s_val_model_int) {
         char buf[12];
         snprintf(buf, sizeof(buf), "%u%%", val);
@@ -1142,7 +1216,7 @@ static lv_obj_t *create_thumb_line(lv_obj_t *track, int32_t track_h, float ratio
     lv_obj_set_style_border_width(thumb, 1, 0);
     lv_obj_set_style_border_color(thumb, lv_color_hex(0x111827), 0);
     lv_obj_clear_flag(thumb, LV_OBJ_FLAG_CLICKABLE);
-    position_thumb_x(thumb, GRAD_W, ratio);
+    position_thumb_x(NULL, thumb, GRAD_W, ratio);
     return thumb;
 }
 
@@ -1291,11 +1365,16 @@ static void render_control_page(void) {
         lv_obj_t *card = lv_obj_create(list);
         style_clean_box(card);
         lv_obj_set_size(card, 223, 78);
-        lv_obj_set_style_bg_color(card, is_sel ? COL_BG_ELEVATED : COL_BG_CARD, 0);
+        s_cards[i] = card;
+        lv_obj_set_style_bg_color(card, COL_BG_CARD, 0);
+        lv_obj_set_style_bg_color(card, COL_BG_ELEVATED, LV_STATE_CHECKED);
         lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(card, 10, 0);
         lv_obj_set_style_border_width(card, 1, 0);
-        lv_obj_set_style_border_color(card, is_sel ? COL_AMBER : COL_BORDER, 0);
+        lv_obj_set_style_border_color(card, COL_BORDER, 0);
+        lv_obj_set_style_border_color(card, COL_AMBER, LV_STATE_CHECKED);
+        lv_obj_set_checked(card, is_sel);
+        lv_obj_set_style_transition(card, &s_feedback, 0);
         lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(card, on_card_click, LV_EVENT_CLICKED, (void *)(uintptr_t)f->id);
 
@@ -1372,10 +1451,28 @@ static void render_control_page(void) {
     }
 
     // --- Right Control Panel (560 x 436) ---
-    lv_obj_t *panel = lv_obj_create(s_content);
-    style_clean_box(panel);
-    lv_obj_set_pos(panel, 240, 0);
-    lv_obj_set_size(panel, 560, 436);
+    s_control_panel = lv_obj_create(s_content);
+    style_clean_box(s_control_panel);
+    lv_obj_set_pos(s_control_panel, 240, 0);
+    lv_obj_set_size(s_control_panel, 560, 436);
+    render_control_panel();
+}
+
+// Switching fixture or light mode does not invalidate the entire fixture list.
+static void populate_control_panel(lv_obj_t *panel);
+
+static void render_control_panel(void) {
+    lv_display_t *disp = lv_obj_get_display(s_control_panel);
+    lv_display_enable_invalidation(disp, false);
+    populate_control_panel(s_control_panel);
+    lv_display_enable_invalidation(disp, true);
+    lv_obj_invalidate(s_control_panel);
+}
+
+static void populate_control_panel(lv_obj_t *panel) {
+    clear_panel_refs();
+    lv_obj_clean(panel);
+    fixture_t *sel = &g_console.fixtures[g_console.selected_fixture_id];
 
     // Panel Header (560 x 50)
     lv_obj_t *phdr = lv_obj_create(panel);
@@ -1619,7 +1716,7 @@ static void render_control_page(void) {
 
     // --- Constant Light Header: CCT / (HSI) / FX + Big Power Button ---
     bool supports_color = (sel->type == FIXTURE_TYPE_RGB_CCT);
-    bool sel_online = fixtures.online_mask & (1u << sel->id);
+    bool sel_online = console_model_fixture_list().online_mask & (1u << sel->id);
     bool pwr_on = sel_online && sel->on && !g_console.blackout;
 
     lv_obj_t *mg = lv_obj_create(phdr);
@@ -1967,7 +2064,7 @@ static void render_control_page(void) {
 // ============================================================================
 // Page 2: Mixer View (5 Vertical Faders + Amber Divider + MASTER Fader)
 // ============================================================================
-static void sync_all_mixer_eff_ui(void) {
+static void sync_all_mixer_eff_ui(lv_event_t *e) {
     bool scaled = (g_console.master_dimmer < 100);
     for (int i = 0; i < FIXTURE_COUNT; i++) {
         fixture_t *f = &g_console.fixtures[i];
@@ -1987,7 +2084,7 @@ static void sync_all_mixer_eff_ui(void) {
             lv_label_set_text(s_mix_sub[i], sb);
         }
         if (s_mix_eff[i]) {
-            lv_obj_set_height(s_mix_eff[i], (eff * FADER_H) / 100);
+            fill_height(e, s_mix_eff[i], (eff * FADER_H) / 100);
         }
     }
 }
@@ -2003,8 +2100,8 @@ static void on_mixer_fader_touch(lv_event_t *e) {
         f->power_idx = val;
         float snapped = (float)val / (float)(AD200_STEP_COUNT - 1);
         if (s_mix_val[fid]) lv_label_set_text(s_mix_val[fid], k_ad200_steps[val].main_str);
-        if (s_mix_fill[fid]) lv_obj_set_height(s_mix_fill[fid], (int32_t)lroundf(snapped * FADER_H));
-        if (s_mix_cap[fid]) position_cap_y(s_mix_cap[fid], FADER_H, snapped);
+        fill_height(e, s_mix_fill[fid], (int32_t)lroundf(snapped * FADER_H));
+        if (s_mix_cap[fid]) position_cap_y(e, s_mix_cap[fid], FADER_H, snapped);
         char act[32];
         snprintf(act, sizeof(act), "推子台功率 %s%s", k_ad200_steps[val].main_str, k_ad200_steps[val].sub_str);
         ble_mock_emit_fixture(f, act, fid);
@@ -2024,9 +2121,9 @@ static void on_mixer_fader_touch(lv_event_t *e) {
             snprintf(sb, sizeof(sb), "实出 %u%%", eff);
             lv_label_set_text(s_mix_sub[fid], sb);
         }
-        if (s_mix_fill[fid]) lv_obj_set_height(s_mix_fill[fid], (int32_t)((val * FADER_H) / 100));
-        if (s_mix_eff[fid]) lv_obj_set_height(s_mix_eff[fid], (int32_t)((eff * FADER_H) / 100));
-        if (s_mix_cap[fid]) position_cap_y(s_mix_cap[fid], FADER_H, snapped);
+        fill_height(e, s_mix_fill[fid], (int32_t)((val * FADER_H) / 100));
+        fill_height(e, s_mix_eff[fid], (int32_t)((eff * FADER_H) / 100));
+        if (s_mix_cap[fid]) position_cap_y(e, s_mix_cap[fid], FADER_H, snapped);
         char act[36];
         snprintf(act, sizeof(act), "推子台亮度 %u%% (实出 %u%%)", val, eff);
         ble_mock_emit_fixture(f, act, fid);
@@ -2052,8 +2149,8 @@ static void on_master_fader_touch(lv_event_t *e) {
         snprintf(mb, sizeof(mb), "%u%%", val);
         lv_label_set_text(s_mix_master_val, mb);
     }
-    if (s_mix_master_fill) lv_obj_set_height(s_mix_master_fill, (val * FADER_H) / 100);
-    if (s_mix_master_cap) position_cap_y(s_mix_master_cap, FADER_H, (float)val / 100.0f);
+    fill_height(e, s_mix_master_fill, (val * FADER_H) / 100);
+    if (s_mix_master_cap) position_cap_y(e, s_mix_master_cap, FADER_H, (float)val / 100.0f);
 
     bool act = (val < 100);
     if (s_mix_reset_btn) {
@@ -2065,7 +2162,7 @@ static void on_master_fader_touch(lv_event_t *e) {
     }
 
     update_header_ui();
-    sync_all_mixer_eff_ui();
+    sync_all_mixer_eff_ui(e);
     ble_mock_emit_master(val, false);
 }
 
@@ -2099,7 +2196,7 @@ static lv_obj_t *create_fader_cap(lv_obj_t *track, lv_color_t bg, lv_color_t bor
     lv_obj_center(line);
     lv_obj_clear_flag(line, LV_OBJ_FLAG_CLICKABLE);
 
-    position_cap_y(cap, FADER_H, ratio);
+    position_cap_y(NULL, cap, FADER_H, ratio);
     return cap;
 }
 
@@ -2528,7 +2625,7 @@ static void on_slider_bright_touch(lv_event_t *e) {
     g_console.brightness = val;
 
     int32_t tw = lv_obj_get_width(track) - 2;
-    if (s_fill_bright) lv_obj_set_width(s_fill_bright, (int32_t)lroundf(((float)(val - 10) / 90.0f) * tw));
+    fill_width(e, s_fill_bright, (int32_t)lroundf(((float)(val - 10) / 90.0f) * tw));
     if (s_val_bright) {
         char buf[12];
         snprintf(buf, sizeof(buf), "%u%%", val);
@@ -3229,12 +3326,17 @@ static void render_settings_page(void) {
 // ============================================================================
 static void render_screen(void) {
     update_header_ui();
+    // The page is replaced as a unit. Avoid invalidating each child as it is built.
+    lv_display_t *disp = lv_obj_get_display(s_content);
+    lv_display_enable_invalidation(disp, false);
     switch (g_console.active_tab) {
     case TAB_CONTROL:  render_control_page();  break;
     case TAB_MIXER:    render_mixer_page();    break;
     case TAB_SCENES:   render_scenes_page();   break;
     case TAB_SETTINGS: render_settings_page(); break;
     }
+    lv_display_enable_invalidation(disp, true);
+    lv_obj_invalidate(s_content);
 }
 
 static void remote_sync_timer_cb(lv_timer_t *t) {
@@ -3262,6 +3364,8 @@ void ui_console_notify_remote_state(void) {
 }
 
 void ui_console_init(void) {
+    static const lv_style_prop_t props[] = {LV_STYLE_BG_COLOR, LV_STYLE_BORDER_COLOR, 0};
+    lv_style_transition_dsc_init(&s_feedback, props, lv_anim_path_ease_out, 115, 0, NULL);
     init_gradient_textures();
 
     s_root = lv_screen_active();
@@ -3292,31 +3396,32 @@ void ui_console_init(void) {
     lv_obj_set_style_pad_column(nav, 6, 0);
 
     static const char *tnames[4] = {"控灯", "推子台", "场景", "设置"};
-    static const int32_t twidths[4] = {64, 78, 64, 64};
+    int32_t x = 10;
     for (int i = 0; i < 4; i++) {
         lv_obj_t *tb = lv_obj_create(nav);
         style_clean_box(tb);
-        lv_obj_set_size(tb, twidths[i], 43);
+        lv_obj_set_size(tb, TAB_WIDTHS[i], 43);
         lv_obj_add_flag(tb, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(tb, on_tab_click, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
-        s_tab_btns[i] = tb;
+        s_tab_x[i] = x;
+        x += TAB_WIDTHS[i] + 6;
 
         lv_obj_t *tl = lv_label_create(tb);
         lv_label_set_text(tl, tnames[i]);
         lv_obj_set_style_text_font(tl, &ui_font_14, 0);
         lv_obj_center(tl);
         s_tab_labels[i] = tl;
-
-        lv_obj_t *ind = lv_obj_create(tb);
-        style_clean_box(ind);
-        lv_obj_set_size(ind, twidths[i] - 20, 3);
-        lv_obj_align(ind, LV_ALIGN_BOTTOM_MID, 0, 0);
-        lv_obj_set_style_bg_color(ind, COL_AMBER, 0);
-        lv_obj_set_style_bg_opa(ind, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(ind, 2, 0);
-        lv_obj_clear_flag(ind, LV_OBJ_FLAG_CLICKABLE);
-        s_tab_bars[i] = ind;
     }
+
+    s_tab_indicator = lv_obj_create(nav);
+    style_clean_box(s_tab_indicator);
+    lv_obj_set_floating(s_tab_indicator, true);
+    lv_obj_set_clickable(s_tab_indicator, false);
+    lv_obj_set_height(s_tab_indicator, 3);
+    lv_obj_set_y(s_tab_indicator, 40);
+    lv_obj_set_style_bg_color(s_tab_indicator, COL_AMBER, 0);
+    lv_obj_set_style_bg_opa(s_tab_indicator, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_tab_indicator, 2, 0);
 
     // Right Status Group
     lv_obj_t *tr = lv_obj_create(s_top_bar);
@@ -3483,6 +3588,7 @@ void ui_console_init(void) {
     lv_obj_set_style_text_color(s_toast_lbl, COL_TEXT_MAIN, 0);
     lv_obj_center(s_toast_lbl);
 
+    lv_display_add_event_cb(lv_obj_get_display(s_root), after_page_draw, LV_EVENT_REFR_READY, NULL);
     render_screen();
     lv_timer_create(remote_sync_timer_cb, 250, NULL);
 }
@@ -3494,11 +3600,15 @@ void ui_console_switch_tab(ui_tab_t tab) {
 }
 
 void ui_console_select_fixture(uint8_t fixture_id) {
-    if (fixture_id >= FIXTURE_COUNT) return;
+    if (fixture_id >= FIXTURE_COUNT || !g_console.fixtures[fixture_id].paired) return;
     g_console.selected_fixture_id = fixture_id;
-    if (g_console.active_tab == TAB_CONTROL) {
+    if (g_console.active_tab != TAB_CONTROL) return;
+    if (!s_control_panel || !s_cards[fixture_id]) {
         render_control_page();
+        return;
     }
+    s_selection_pending = true;
+    render_control_panel();
 }
 
 void ui_console_refresh_all(void) {

@@ -13,8 +13,8 @@
 #define LCD_FRAME_PIXELS       (LCD_H_RES * LCD_V_RES)
 #define LCD_FRAME_BYTES        (LCD_FRAME_PIXELS * sizeof(uint16_t)) // 768,000 bytes
 
-// Stable RGB timing for ST7262 + OPI PSRAM (14 MHz -> ~34 Hz VSYNC, zero underrun)
-#define LCD_PCLK_HZ            (14 * 1000 * 1000)
+// 820 clocks per line, 500 lines per scan: 20 MHz / 410000 = 48.78 Hz.
+#define LCD_PCLK_HZ            (20 * 1000 * 1000)
 #define LCD_HSYNC_PULSE_WIDTH  4
 #define LCD_HSYNC_BACK_PORCH   8
 #define LCD_HSYNC_FRONT_PORCH  8

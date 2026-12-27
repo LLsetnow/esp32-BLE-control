@@ -13,6 +13,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_rom_crc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -130,12 +131,14 @@ static void handle_snap(void) {
 }
 
 static void handle_state(void) {
+    const display_stats_t display = display_lvgl_get_stats();
     size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     size_t free_sram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const fixture_t *sel = &g_console.fixtures[g_console.selected_fixture_id];
     const amaran_profile_t *profile = amaran_profile(sel->model);
     debug_reply(
         "STATE {\"tab\":%d,\"sel\":%u,\"blackout\":%d,\"master\":%u,\"bright\":%u,"
+        "\"t_ms\":%lu,\"frames\":%lu,\"flips\":%lu,\"reads\":%lu,\"timeouts\":%lu,"
         "\"scene\":%d,\"vsync\":%lu,\"psram_kb\":%u,\"sram_kb\":%u,"
         "\"sel_on\":%d,\"sel_mode\":%d,\"sel_int\":%u,\"sel_cct\":%u,\"sel_gm\":%d,"
         "\"sel_hue\":%u,\"sel_sat\":%u,\"sel_fx\":%u,\"sel_pwr_idx\":%u,"
@@ -145,8 +148,11 @@ static void handle_state(void) {
         g_console.blackout ? 1 : 0,
         g_console.master_dimmer,
         g_console.brightness,
+        (unsigned long)(esp_timer_get_time() / 1000),
+        (unsigned long)display.frames, (unsigned long)display.flips,
+        (unsigned long)display.reads, (unsigned long)display.timeouts,
         (int)g_console.active_scene_id,
-        (unsigned long)display_lvgl_get_vsync_count(),
+        (unsigned long)display.vsync,
         (unsigned)(free_psram / 1024),
         (unsigned)(free_sram / 1024),
         sel->on ? 1 : 0,

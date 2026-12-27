@@ -11,6 +11,7 @@ Zero third-party dependencies (pure Python stdlib):
 """
 
 import argparse
+import json
 import os
 import select
 import struct
@@ -166,6 +167,30 @@ def capture_png(fd: int, out_path: str) -> None:
     print(f"[SNAP] OK {w}x{h} tab={tab} sel={sel} bo={bo} master={master}% CRC=0x{actual_crc:08X} ({dt:.2f}s) -> {out_path}")
 
 
+def measure_refresh(fd: int, seconds: float) -> None:
+    """Report panel scan rate separately from new UI frames, using board time."""
+    def sample():
+        reply = send_cmd(fd, "STATE", wait_s=0.35)
+        for line in reply.splitlines():
+            if line.startswith("STATE "):
+                return json.loads(line[6:])
+        raise RuntimeError("No STATE response from board")
+
+    start = sample()
+    time.sleep(seconds)
+    end = sample()
+    elapsed = (end["t_ms"] - start["t_ms"]) / 1000
+    if elapsed <= 0:
+        raise RuntimeError("Board reset or clock wrapped during measurement")
+
+    def delta(key):
+        return (end[key] - start[key]) & 0xFFFFFFFF
+
+    print(f"[DISPLAY] {elapsed:.2f}s  panel={delta('vsync') / elapsed:.2f} Hz  "
+          f"UI={delta('flips') / elapsed:.2f} fps  touch={delta('reads') / elapsed:.2f} Hz  "
+          f"scans={delta('vsync')}  completed={delta('frames')}  timeouts={delta('timeouts')}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Closed-loop screen capture & remote touch debug tool")
     ap.add_argument("-p", "--port", default="/dev/cu.usbmodem31101")
@@ -173,6 +198,8 @@ def main() -> None:
     ap.add_argument("--cmd", action="append", default=[], help="Command to execute before capture (repeatable)")
     ap.add_argument("--delay", type=float, default=0.25, help="Delay after each --cmd (seconds)")
     ap.add_argument("--state", action="store_true", help="Print board STATE JSON")
+    ap.add_argument("--refresh", type=float, default=0.0, metavar="SECONDS",
+                    help="Measure scan, UI submission and touch polling rates")
     ap.add_argument("--monitor", type=float, default=0.0, help="Monitor serial logs for N seconds")
     args = ap.parse_args()
 
@@ -184,6 +211,9 @@ def main() -> None:
 
         if args.state:
             send_cmd(fd, "STATE", wait_s=0.35)
+
+        if args.refresh > 0:
+            measure_refresh(fd, args.refresh)
 
         if args.output:
             capture_png(fd, args.output)

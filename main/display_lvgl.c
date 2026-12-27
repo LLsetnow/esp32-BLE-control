@@ -23,8 +23,9 @@ static SemaphoreHandle_t s_sem_init_done = NULL;
 
 static void *s_fb0 = NULL;
 static void *s_fb1 = NULL;
-static volatile void *s_displayed_fb = NULL;
-static volatile uint32_t s_vsync_count = 0;
+static const void *s_displayed_fb = NULL;
+static const void *s_pending_fb = NULL;
+static volatile display_stats_t s_stats;
 static display_ui_init_cb_t s_ui_init_cb = NULL;
 static esp_err_t s_init_result = ESP_FAIL;
 
@@ -34,7 +35,17 @@ static bool IRAM_ATTR on_rgb_vsync_event(esp_lcd_panel_handle_t panel,
     (void)panel;
     (void)edata;
     (void)user_ctx;
-    s_vsync_count++;
+    s_stats.vsync++;
+    return false;
+}
+
+static bool IRAM_ATTR on_frame_complete(esp_lcd_panel_handle_t panel,
+                                        const esp_lcd_rgb_panel_event_data_t *edata,
+                                        void *user_ctx) {
+    (void)panel;
+    (void)edata;
+    (void)user_ctx;
+    s_stats.frames++;
     BaseType_t high_task_awoken = pdFALSE;
     if (s_sem_gui_ready && s_sem_vsync_end &&
         xSemaphoreTakeFromISR(s_sem_gui_ready, &high_task_awoken) == pdTRUE) {
@@ -43,27 +54,40 @@ static bool IRAM_ATTR on_rgb_vsync_event(esp_lcd_panel_handle_t panel,
     return high_task_awoken == pdTRUE;
 }
 
-static void lvgl_tick_cb(void *arg) {
-    (void)arg;
-    lv_tick_inc(2);
+static uint32_t lvgl_now_ms(void) {
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+// DIRECT mode waits before synchronizing dirty regions into the old front
+// buffer. Leave the time between submission and reuse free for touch events.
+static void lvgl_wait_for_flip(lv_display_t *disp) {
+    (void)disp;
+    if (!s_pending_fb) return;
+    if (xSemaphoreTake(s_sem_vsync_end, pdMS_TO_TICKS(100)) != pdTRUE) {
+        s_stats.timeouts++;
+        ESP_LOGW(TAG, "LCD frame completion timeout");
+    }
+    s_displayed_fb = s_pending_fb;
+    s_pending_fb = NULL;
 }
 
 static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     (void)area;
-    if (lv_display_flush_is_last(disp)) {
-        // Zero-copy double-buffer flip in esp_lcd_rgb_panel + VSYNC tear-free sync
-        esp_lcd_panel_draw_bitmap(s_panel, 0, 0, LCD_H_RES, LCD_V_RES, px_map);
-        xSemaphoreGive(s_sem_gui_ready);
-        xSemaphoreTake(s_sem_vsync_end, pdMS_TO_TICKS(100));
-        s_displayed_fb = px_map;
+    if (!lv_display_flush_is_last(disp)) {
+        lv_display_flush_ready(disp);
+        return;
     }
-    lv_display_flush_ready(disp);
+    ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(s_panel, 0, 0, LCD_H_RES, LCD_V_RES, px_map));
+    s_pending_fb = px_map;
+    s_stats.flips++;
+    xSemaphoreGive(s_sem_gui_ready);
 }
 
 static void lvgl_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data) {
     (void)indev;
     gt911_point_t pt;
     gt911_read(&pt);
+    s_stats.reads++;
     data->point.x = pt.x;
     data->point.y = pt.y;
     data->state = pt.pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
@@ -115,7 +139,8 @@ static esp_err_t init_rgb_panel_on_core1(void) {
     }
 
     esp_lcd_rgb_panel_event_callbacks_t cbs = {
-        .on_frame_buf_complete = on_rgb_vsync_event,
+        .on_vsync = on_rgb_vsync_event,
+        .on_frame_buf_complete = on_frame_complete,
     };
     ESP_ERROR_CHECK(esp_lcd_rgb_panel_register_event_callbacks(s_panel, &cbs, NULL));
     ESP_ERROR_CHECK(esp_lcd_panel_reset(s_panel));
@@ -143,24 +168,20 @@ static void lvgl_ui_task(void *arg) {
 
     lv_init();
 
-    // 2ms periodic tick timer for LVGL animations & long-press tracking
-    const esp_timer_create_args_t tick_args = {
-        .callback = lvgl_tick_cb,
-        .name = "lvgl_tick",
-    };
-    esp_timer_handle_t tick_timer = NULL;
-    ESP_ERROR_CHECK(esp_timer_create(&tick_args, &tick_timer));
-    ESP_ERROR_CHECK(esp_timer_start_periodic(tick_timer, 2000));
+    lv_tick_set_cb(lvgl_now_ms);
 
     s_disp = lv_display_create(LCD_H_RES, LCD_V_RES);
     lv_display_set_color_format(s_disp, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(s_disp, s_fb0, s_fb1, LCD_FRAME_BYTES, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(s_disp, lvgl_flush_cb);
+    lv_display_set_flush_wait_cb(s_disp, lvgl_wait_for_flip);
+    lv_timer_set_period(lv_display_get_refr_timer(s_disp), 16);
 
     s_indev = lv_indev_create();
     lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_display(s_indev, s_disp);
     lv_indev_set_read_cb(s_indev, lvgl_touch_read_cb);
+    lv_timer_set_period(lv_indev_get_read_timer(s_indev), 10);
     // Step buttons repeat after a short hold. Scene saving has its own 1.2 s timer.
     lv_indev_set_long_press_time(s_indev, 350);
     lv_indev_set_long_press_repeat_time(s_indev, 90);
@@ -170,6 +191,7 @@ static void lvgl_ui_task(void *arg) {
             s_ui_init_cb();
         }
         lv_refr_now(s_disp);
+        lvgl_wait_for_flip(s_disp);
         display_lvgl_unlock();
     }
 
@@ -182,7 +204,7 @@ static void lvgl_ui_task(void *arg) {
             delay_ms = lv_timer_handler();
             display_lvgl_unlock();
         }
-        if (delay_ms < 5) delay_ms = 5;
+        if (delay_ms < 1) delay_ms = 1;
         if (delay_ms > 20) delay_ms = 20;
         vTaskDelay(pdMS_TO_TICKS(delay_ms));
     }
@@ -226,6 +248,7 @@ bool display_lvgl_capture_fb(uint16_t *dst_rgb565, uint32_t timeout_ms) {
     // Ensure any pending UI invalidations are flushed to the displayed hardware FB
     if (s_disp) {
         lv_refr_now(s_disp);
+        lvgl_wait_for_flip(s_disp);
     }
     const void *src = (const void *)s_displayed_fb;
     memcpy(dst_rgb565, src, LCD_FRAME_BYTES);
@@ -234,8 +257,8 @@ bool display_lvgl_capture_fb(uint16_t *dst_rgb565, uint32_t timeout_ms) {
     return true;
 }
 
-uint32_t display_lvgl_get_vsync_count(void) {
-    return s_vsync_count;
+display_stats_t display_lvgl_get_stats(void) {
+    return s_stats;
 }
 
 lv_display_t *display_lvgl_get_disp(void) {

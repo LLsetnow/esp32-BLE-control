@@ -13,5 +13,13 @@ void display_lvgl_unlock(void);
 
 // Copies the exact currently displayed 800x480 RGB565 hardware LCD framebuffer
 bool display_lvgl_capture_fb(uint16_t *dst_rgb565, uint32_t timeout_ms);
-uint32_t display_lvgl_get_vsync_count(void);
+typedef struct {
+    uint32_t vsync;   // Physical panel scans
+    uint32_t frames;  // Completed bounce-buffer frames
+    uint32_t flips;   // New LVGL frames submitted
+    uint32_t reads;   // Touch samples
+    uint32_t timeouts;
+} display_stats_t;
+
+display_stats_t display_lvgl_get_stats(void);
 lv_display_t *display_lvgl_get_disp(void);
