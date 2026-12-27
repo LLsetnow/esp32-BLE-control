@@ -106,7 +106,8 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
         if (amaran_mesh_is_ready() && !g_console.blackout) {
             for (int i = 0; i < FIXTURE_COUNT; i++) {
                 const fixture_t *f = &g_console.fixtures[i];
-                if (f->proto == PROTO_AMARAN_MESH && f->on && f->mesh_addr >= 0x0002) {
+                if (f->proto == PROTO_AMARAN_MESH && f->on && f->mesh_addr >= 0x0002 &&
+                    fixture_is_online_at(f, now_ms())) {
                     s_last_local_tx_ms[i] = now_ms();
                     amaran_mesh_send_brightness(f->mesh_addr, fixture_get_effective_intensity(f));
                     vTaskDelay(pdMS_TO_TICKS(15));
