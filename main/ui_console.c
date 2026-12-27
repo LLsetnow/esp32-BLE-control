@@ -2210,31 +2210,28 @@ static void render_mixer_page(void) {
     clear_page_refs();
     lv_obj_clean(s_content);
 
-    uint8_t paired_cnt = console_model_get_paired_count();
-    if (paired_cnt == 0) {
+    fixture_list_t fixtures = console_model_fixture_list();
+    if (fixtures.count == 0) {
         render_empty_no_lights_page();
         return;
     }
 
     bool scaled = (g_console.master_dimmer < 100);
 
-    // Keep the physical fader order fixed when a light goes offline.
-    uint32_t online_mask = console_model_fixture_list().online_mask;
-    int col = 0;
-    for (int i = 0; i < FIXTURE_COUNT; i++) {
+    // Sort columns only. Fader references and input events use the original slot.
+    for (int col = 0; col < fixtures.count; ++col) {
+        int i = fixtures.slots[col];
         fixture_t *f = &g_console.fixtures[i];
-        if (!f->paired) continue;
+        bool online = col < fixtures.online_count;
         bool is_flash = (f->type == FIXTURE_TYPE_FLASH);
         float ratio = is_flash ? ((float)f->power_idx / (float)(AD200_STEP_COUNT - 1)) : ((float)f->intensity / 100.0f);
         uint8_t eff = is_flash ? 0 : fixture_get_effective_intensity(f);
-        bool online = online_mask & (1u << i);
         lv_color_t dot_col = online ? lv_color_hex(fixture_get_color24(f, false)) : COL_BORDER;
         bool pwr_on = online && f->on && !g_console.blackout;
 
         lv_obj_t *strip = lv_obj_create(s_content);
         style_clean_box(strip);
         lv_obj_set_pos(strip, 10 + col * 127, 10);
-        col++;
         lv_obj_set_size(strip, 120, 416);
         lv_obj_set_style_bg_color(strip, COL_BG_CARD, 0);
         lv_obj_set_style_bg_opa(strip, LV_OPA_COVER, 0);
