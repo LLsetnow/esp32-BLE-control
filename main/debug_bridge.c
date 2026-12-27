@@ -133,11 +133,13 @@ static void handle_state(void) {
     size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     size_t free_sram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const fixture_t *sel = &g_console.fixtures[g_console.selected_fixture_id];
+    const amaran_profile_t *profile = amaran_profile(sel->model);
     debug_reply(
         "STATE {\"tab\":%d,\"sel\":%u,\"blackout\":%d,\"master\":%u,\"bright\":%u,"
         "\"scene\":%d,\"vsync\":%lu,\"psram_kb\":%u,\"sram_kb\":%u,"
         "\"sel_on\":%d,\"sel_mode\":%d,\"sel_int\":%u,\"sel_cct\":%u,\"sel_gm\":%d,"
-        "\"sel_hue\":%u,\"sel_sat\":%u,\"sel_fx\":%u,\"sel_pwr_idx\":%u}\n",
+        "\"sel_hue\":%u,\"sel_sat\":%u,\"sel_fx\":%u,\"sel_pwr_idx\":%u,"
+        "\"model\":\"%s\",\"manual\":%d,\"min_k\":%u,\"max_k\":%u}\n",
         (int)g_console.active_tab,
         g_console.selected_fixture_id,
         g_console.blackout ? 1 : 0,
@@ -155,7 +157,8 @@ static void handle_state(void) {
         sel->hue,
         sel->sat,
         sel->fx,
-        sel->power_idx
+        sel->power_idx, profile->name, amaran_mesh_model_override(sel->id) != AMARAN_UNKNOWN,
+        profile->min_k, profile->max_k
     );
 }
 

@@ -7,6 +7,7 @@ idf_component_register(
         "gt911_touch.c"
         "fixture_model.c"
         "amaran_telink.c"
+        "amaran_profile.c"
         "amaran_mesh.c"
         "ble_mock_driver.c"
         "display_lvgl.c"

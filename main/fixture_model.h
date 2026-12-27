@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include "amaran_profile.h"
 
 #define FIXTURE_COUNT      5
 #define SCENE_COUNT        6
@@ -75,11 +76,12 @@ typedef struct {
     uint16_t mesh_addr;
     fixture_type_t type;
     fixture_proto_t proto;
+    amaran_model_t model;
 
     bool on;
     light_mode_t mode;
     uint8_t intensity;   // 0..100
-    uint16_t cct;        // 2700..6500
+    uint16_t cct;        // Kelvin, limited by model
     int8_t gm;           // -100..+100
     uint16_t hue;        // 0..360
     uint8_t sat;         // 0..100
@@ -146,7 +148,8 @@ typedef struct {
 extern const ad200_step_t k_ad200_steps[AD200_STEP_COUNT];
 extern const fx_item_t k_fx_list[FX_COUNT];
 extern const gel_swatch_t k_gel_swatches[GEL_COUNT];
-extern const uint16_t k_cct_presets[5];
+amaran_gm_scale_t fixture_gm_scale(const fixture_t *f);
+void fixture_limit_color(fixture_t *f);
 
 extern console_state_t g_console;
 

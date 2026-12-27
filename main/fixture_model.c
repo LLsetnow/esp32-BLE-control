@@ -44,7 +44,24 @@ const gel_swatch_t k_gel_swatches[GEL_COUNT] = {
     {"翠绿",   145, 90, 0x19D969},
 };
 
-const uint16_t k_cct_presets[5] = {2700, 3200, 4500, 5600, 6500};
+amaran_gm_scale_t fixture_gm_scale(const fixture_t *f) {
+    if (f->type != FIXTURE_TYPE_RGB_CCT) return GM_NONE;
+    return f->model ? amaran_profile(f->model)->gm : GM_STEPS;
+}
+
+void fixture_limit_color(fixture_t *f) {
+    if (f->type == FIXTURE_TYPE_FLASH) return;
+    f->cct = amaran_limit_cct(amaran_profile(f->model), f->cct);
+    if (f->type != FIXTURE_TYPE_RGB_CCT &&
+        (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL)) {
+        f->mode = LIGHT_MODE_CCT;
+    }
+    // Keep scenes in their original -100..100 units. Telink carries 21 steps.
+    int gm = fixture_gm_scale(f) == GM_NONE ? 0 : f->gm;
+    if (gm < -100) gm = -100;
+    if (gm > 100) gm = 100;
+    f->gm = (gm / 10) * 10;
+}
 
 static const char *k_default_amaran_names[3] = {
     "300c 主灯",
@@ -222,24 +239,19 @@ uint8_t fixture_get_effective_intensity(const fixture_t *f) {
 }
 
 uint32_t cct_to_rgb24(uint16_t cct) {
-    float t = (float)((int)cct - 2700) / (float)(6500 - 2700);
-    if (t < 0.0f) t = 0.0f;
-    if (t > 1.0f) t = 1.0f;
-    int r, g, b;
-    if (t < 0.7f) {
-        float k = t / 0.7f;
-        r = (int)lroundf(255.0f - k * 5.0f);
-        g = (int)lroundf(166.0f + k * 82.0f);
-        b = (int)lroundf(77.0f + k * 173.0f);
-    } else {
-        float k = (t - 0.7f) / 0.3f;
-        r = (int)lroundf(250.0f - k * 47.0f);
-        g = (int)lroundf(248.0f - k * 21.0f);
-        b = (int)lroundf(250.0f + k * 5.0f);
-    }
-    if (r < 0) r = 0; else if (r > 255) r = 255;
-    if (g < 0) g = 0; else if (g > 255) g = 255;
-    if (b < 0) b = 0; else if (b > 255) b = 255;
+    // Illustrative white-point preview, shared with the temperature track.
+    static const struct { int k, r, g, b; } stops[] = {
+        {2300, 255, 137, 38}, {3200, 255, 185, 110}, {4500, 255, 228, 181},
+        {5600, 244, 248, 255}, {7500, 206, 230, 255}, {10000, 161, 202, 255},
+    };
+    unsigned i = 1;
+    while (i + 1 < sizeof(stops) / sizeof(stops[0]) && cct > stops[i].k) ++i;
+    float t = (float)(cct - stops[i-1].k) / (stops[i].k - stops[i-1].k);
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    int r = lroundf(stops[i-1].r + t * (stops[i].r - stops[i-1].r));
+    int g = lroundf(stops[i-1].g + t * (stops[i].g - stops[i-1].g));
+    int b = lroundf(stops[i-1].b + t * (stops[i].b - stops[i-1].b));
     return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
 }
 
@@ -303,11 +315,11 @@ uint32_t fixture_get_color24(const fixture_t *f, bool ignore_blackout) {
 uint32_t snapshot_get_color24(const fixture_t *base, const fixture_snapshot_t *snap) {
     if (!base || !snap || !snap->on) return 0x374151;
     if (base->type == FIXTURE_TYPE_FLASH) return 0xFF9500;
-    if (snap->mode == LIGHT_MODE_HSI || snap->mode == LIGHT_MODE_WHEEL) {
+    if (base->type == FIXTURE_TYPE_RGB_CCT && (snap->mode == LIGHT_MODE_HSI || snap->mode == LIGHT_MODE_WHEEL)) {
         return hsv_to_rgb24(snap->hue, snap->sat, 100);
     }
     if (snap->mode == LIGHT_MODE_FX) return 0xA855F7;
-    return cct_to_rgb24(snap->cct);
+    return cct_to_rgb24(amaran_limit_cct(amaran_profile(base->model), snap->cct ? snap->cct : 5600));
 }
 
 void fixture_get_summary(const fixture_t *f, char *buf, size_t buf_len) {
@@ -372,10 +384,7 @@ void scene_apply(uint8_t scene_id) {
             f->model_on = s->model_on;
             f->model_int = s->model_int;
         } else {
-            f->mode = (f->type != FIXTURE_TYPE_RGB_CCT &&
-                       (s->mode == LIGHT_MODE_HSI || s->mode == LIGHT_MODE_WHEEL))
-                          ? LIGHT_MODE_CCT
-                          : s->mode;
+            f->mode = s->mode;
             f->intensity = s->intensity;
             f->cct = s->cct ? s->cct : 5600;
             f->gm = s->gm;
@@ -383,6 +392,7 @@ void scene_apply(uint8_t scene_id) {
             f->sat = s->sat;
             f->fx = s->fx;
             f->fx_speed = s->fx_speed ? s->fx_speed : 5;
+            fixture_limit_color(f);
         }
     }
     g_console.master_dimmer = sc->master_dimmer;
@@ -427,24 +437,25 @@ void console_model_sync_amaran_cfg(void) {
         fixture_t *f = &g_console.fixtures[i];
         bool is_paired = cfg->slot_paired[i] && (cfg->slot_addr[i] >= 0x0002);
         f->paired = is_paired;
+        f->model = amaran_mesh_model(i);
         if (is_paired) {
             if (first_paired < 0) first_paired = i;
             f->proto = PROTO_AMARAN_MESH;
             strcpy(f->brand, "艾蒙拉");
             strcpy(f->proto_label, "Mesh");
-            switch (cfg->slot_kind[i]) {
+            const amaran_profile_t *profile = amaran_profile(f->model);
+            switch (f->model ? profile->kind : cfg->slot_kind[i]) {
             case AMARAN_KIND_RGB_CCT:  f->type = FIXTURE_TYPE_RGB_CCT; break;
             case AMARAN_KIND_BI_COLOR: f->type = FIXTURE_TYPE_BI_COLOR; break;
             default:                   f->type = FIXTURE_TYPE_UNKNOWN; break;
             }
-            if (f->type != FIXTURE_TYPE_RGB_CCT &&
-                (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL)) {
-                f->mode = LIGHT_MODE_CCT;
-            }
+            fixture_limit_color(f);
             f->mesh_addr = cfg->slot_addr[i];
             snprintf(f->addr, sizeof(f->addr), "0x%04X", f->mesh_addr);
             if (cfg->slot_name[i][0] != '\0') {
                 snprintf(f->name, sizeof(f->name), "%s", cfg->slot_name[i]);
+            } else if (f->model) {
+                snprintf(f->name, sizeof(f->name), "amaran %s", profile->name);
             } else {
                 snprintf(f->name, sizeof(f->name), "蓝牙灯具");
             }
