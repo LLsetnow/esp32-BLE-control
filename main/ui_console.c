@@ -846,7 +846,7 @@ static void on_slider_cct_touch(lv_event_t *e) {
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
     const amaran_profile_t *profile = amaran_profile(f->model);
     int span = profile->max_k - profile->min_k;
-    int val = slider_value(e, f->cct, profile->min_k, profile->max_k, 100, 10, false);
+    int val = slider_value(e, f->cct, profile->min_k, profile->max_k, CCT_STEP_K, CCT_STEP_K, false);
     if (val == f->cct) return;
     f->cct = (uint16_t)val;
 
