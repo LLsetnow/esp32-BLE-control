@@ -1,6 +1,7 @@
 #include "ui_console.h"
 #include "ui_fonts.h"
 #include "ui_text.h"
+#include "slider_steps.h"
 #include "board_config.h"
 #include "amaran_mesh.h"
 #include "ble_mock_driver.h"
@@ -44,7 +45,12 @@
 // ============================================================================
 // Precomputed RGB565 Gradient Textures in PSRAM (zero render overhead!)
 // ============================================================================
-#define GRAD_W      524
+#define SLIDER_W    524
+#define STEP_W      48
+#define STEP_GAP    8
+#define TRACK_W(w)  ((w) - 2 * (STEP_W + STEP_GAP))
+#define GRAD_W      TRACK_W(SLIDER_W)
+#define FADER_H     210  // inner height, excluding the border
 #define GRAD_H      52
 #define GM_H        44
 #define WHEEL_SIZE  296
@@ -299,7 +305,6 @@ static lv_obj_t *s_val_int = NULL;
 static lv_obj_t *s_fill_int = NULL;
 static lv_obj_t *s_val_cct = NULL;
 static lv_obj_t *s_thumb_cct = NULL;
-static lv_obj_t *s_cct_preset_btns[5] = {0};
 static lv_obj_t *s_val_gm = NULL;
 static lv_obj_t *s_thumb_gm = NULL;
 static lv_obj_t *s_val_hue = NULL;
@@ -393,7 +398,6 @@ static void clear_page_refs(void) {
     memset(s_card_metas, 0, sizeof(s_card_metas));
     s_val_int = s_fill_int = NULL;
     s_val_cct = s_thumb_cct = NULL;
-    memset(s_cct_preset_btns, 0, sizeof(s_cct_preset_btns));
     s_val_gm = s_thumb_gm = NULL;
     s_val_hue = s_thumb_hue = NULL;
     s_val_sat = s_fill_sat = NULL;
@@ -625,6 +629,87 @@ static float calc_vert_ratio(lv_obj_t *track) {
     return r;
 }
 
+// Both gestures use the track's existing callback, including its BLE throttle slot.
+static int slider_value(lv_event_t *e, int current, int min, int max,
+                        int drag_step, int fine_step, bool vertical) {
+    if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) {
+        const int *direction = lv_event_get_param(e);
+        return direction ? slider_step(current, *direction, fine_step, min, max) : current;
+    }
+    lv_obj_t *track = lv_event_get_target(e);
+    float ratio = vertical ? calc_vert_ratio(track) : calc_horiz_ratio(track);
+    return min + (int)lroundf(ratio * (max - min) / drag_step) * drag_step;
+}
+
+static void on_step_button(lv_event_t *e) {
+    lv_obj_t *btn = lv_event_get_target(e);
+    lv_obj_t *track = lv_obj_get_user_data(btn);
+    int direction = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_obj_send_event(track, LV_EVENT_VALUE_CHANGED, &direction);
+}
+
+static void create_step_button(lv_obj_t *row, lv_obj_t *track, int direction, int height) {
+    lv_obj_t *btn = lv_obj_create(row);
+    style_clean_box(btn);
+    lv_obj_set_size(btn, STEP_W, height);
+    lv_obj_set_style_radius(btn, 10, 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(btn, COL_BG_ELEVATED, 0);
+    lv_obj_set_style_bg_color(btn, COL_AMBER_DIM, LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_color(btn, COL_BORDER, 0);
+    lv_obj_set_style_border_color(btn, COL_AMBER, LV_STATE_PRESSED);
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_user_data(btn, track);
+    lv_obj_add_event_cb(btn, on_step_button, LV_EVENT_PRESSED, (void *)(intptr_t)direction);
+    lv_obj_add_event_cb(btn, on_step_button, LV_EVENT_LONG_PRESSED_REPEAT, (void *)(intptr_t)direction);
+    // The bundled font has no usable U+2212 glyph. Draw matching marks.
+    for (int i = 0; i < (direction < 0 ? 1 : 2); ++i) {
+        lv_obj_t *stroke = lv_obj_create(btn);
+        style_clean_box(stroke);
+        lv_obj_remove_flag(stroke, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(stroke, i ? 3 : 17, i ? 17 : 3);
+        lv_obj_set_style_radius(stroke, 2, 0);
+        lv_obj_set_style_bg_color(stroke, COL_AMBER, 0);
+        lv_obj_set_style_bg_opa(stroke, LV_OPA_COVER, 0);
+        lv_obj_center(stroke);
+    }
+}
+
+static void bind_slider(lv_obj_t *track, lv_event_cb_t cb, void *data) {
+    lv_obj_add_event_cb(track, cb, LV_EVENT_PRESSED, data);
+    lv_obj_add_event_cb(track, cb, LV_EVENT_PRESSING, data);
+    lv_obj_add_event_cb(track, cb, LV_EVENT_VALUE_CHANGED, data);
+}
+
+static lv_obj_t *create_step_row(lv_obj_t *parent, int width, int height) {
+    lv_obj_t *row = lv_obj_create(parent);
+    style_clean_box(row);
+    lv_obj_set_size(row, width, height);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    return row;
+}
+
+static lv_obj_t *create_slider_track(lv_obj_t *parent, int width, int height,
+                                     lv_color_t bg, lv_event_cb_t cb) {
+    lv_obj_t *row = create_step_row(parent, width, height);
+    lv_obj_t *track = lv_obj_create(row);
+    style_clean_box(track);
+    lv_obj_set_size(track, TRACK_W(width), height);
+    lv_obj_set_style_bg_color(track, bg, 0);
+    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(track, 10, 0);
+    lv_obj_set_style_border_width(track, 1, 0);
+    lv_obj_set_style_border_color(track, COL_BORDER, 0);
+    lv_obj_add_flag(track, LV_OBJ_FLAG_CLICKABLE);
+    bind_slider(track, cb, NULL);
+    create_step_button(row, track, -1, height);
+    lv_obj_move_to_index(track, 1);
+    create_step_button(row, track, 1, height);
+    return track;
+}
+
 static void position_thumb_x(lv_obj_t *thumb, int32_t track_w, float ratio) {
     if (!thumb) return;
     int32_t x = (int32_t)lroundf(ratio * (float)(track_w - 6));
@@ -675,13 +760,11 @@ static void on_mode_click(lv_event_t *e) {
 static void on_slider_int_touch(lv_event_t *e) {
     lv_obj_t *track = lv_event_get_target(e);
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
-    float r = calc_horiz_ratio(track);
-    uint8_t val = (uint8_t)lroundf(r * 100.0f);
-    if (val == f->intensity && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
+    uint8_t val = slider_value(e, f->intensity, 0, 100, 1, 1, false);
+    if (val == f->intensity) return;
     f->intensity = val;
 
     int32_t max_w = lv_obj_get_width(track) - 2;
-    if (max_w < 10) max_w = 522;
     if (s_fill_int) lv_obj_set_width(s_fill_int, (int32_t)((val * max_w) / 100));
     if (s_val_int) {
         char buf[36];
@@ -760,45 +843,24 @@ static void on_wheel_touch(lv_event_t *e) {
 }
 
 static void on_slider_cct_touch(lv_event_t *e) {
-    lv_obj_t *track = lv_event_get_target(e);
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
-    float r = calc_horiz_ratio(track);
     const amaran_profile_t *profile = amaran_profile(f->model);
     int span = profile->max_k - profile->min_k;
-    int val = profile->min_k + (int)lroundf(r * span / 100.0f) * 100;
-    val = amaran_limit_cct(profile, val);
-    if ((uint16_t)val == f->cct && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
+    int val = slider_value(e, f->cct, profile->min_k, profile->max_k, 100, 10, false);
+    if (val == f->cct) return;
     f->cct = (uint16_t)val;
 
     float snapped = (float)(val - profile->min_k) / span;
-    position_thumb_x(s_thumb_cct, 524, snapped);
+    position_thumb_x(s_thumb_cct, GRAD_W, snapped);
     if (s_val_cct) {
         char buf[16];
         snprintf(buf, sizeof(buf), "%uK", f->cct);
         lv_label_set_text(s_val_cct, buf);
     }
-    for (int i = 0; i < 5; i++) {
-        if (!s_cct_preset_btns[i]) continue;
-        bool act = (amaran_cct_preset(profile, i) == f->cct);
-        lv_obj_set_style_bg_color(s_cct_preset_btns[i], act ? COL_AMBER_DARK : COL_BG_CARD, 0);
-        lv_obj_set_style_border_color(s_cct_preset_btns[i], act ? COL_AMBER : COL_BORDER, 0);
-        lv_obj_t *lbl = lv_obj_get_child(s_cct_preset_btns[i], 0);
-        if (lbl) lv_obj_set_style_text_color(lbl, act ? COL_AMBER : COL_TEXT_SUB, 0);
-    }
     sync_card_preview(f);
     char act[24];
     snprintf(act, sizeof(act), "色温 %uK", f->cct);
     ble_mock_emit_fixture(f, act, 5 + f->id);
-}
-
-static void on_cct_preset_click(lv_event_t *e) {
-    uint16_t cct = (uint16_t)(uintptr_t)lv_event_get_user_data(e);
-    fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
-    f->cct = amaran_limit_cct(amaran_profile(f->model), cct);
-    char act[28];
-    snprintf(act, sizeof(act), "快捷色温 %uK", cct);
-    ble_mock_emit_fixture(f, act, -1);
-    render_control_page();
 }
 
 static void format_gm(const fixture_t *f, char *buf, size_t size) {
@@ -811,16 +873,12 @@ static void format_gm(const fixture_t *f, char *buf, size_t size) {
 }
 
 static void on_slider_gm_touch(lv_event_t *e) {
-    lv_obj_t *track = lv_event_get_target(e);
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
-    float r = calc_horiz_ratio(track);
-    int val = -100 + (int)lroundf(r * 20.0f) * 10;
-    if (val < -100) val = -100;
-    if (val > 100) val = 100;
-    if ((int8_t)val == f->gm && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
+    int val = slider_value(e, f->gm, -100, 100, 10, 10, false);
+    if (val == f->gm) return;
     f->gm = (int8_t)val;
 
-    position_thumb_x(s_thumb_gm, 524, (float)(val + 100) / 200.0f);
+    position_thumb_x(s_thumb_gm, GRAD_W, (float)(val + 100) / 200.0f);
     char txt[24];
     format_gm(f, txt, sizeof(txt));
     if (s_val_gm) lv_label_set_text(s_val_gm, txt);
@@ -830,14 +888,12 @@ static void on_slider_gm_touch(lv_event_t *e) {
 }
 
 static void on_slider_hue_touch(lv_event_t *e) {
-    lv_obj_t *track = lv_event_get_target(e);
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
-    float r = calc_horiz_ratio(track);
-    uint16_t val = (uint16_t)lroundf(r * 360.0f);
-    if (val == f->hue && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
+    uint16_t val = slider_value(e, f->hue, 0, 360, 1, 1, false);
+    if (val == f->hue) return;
     f->hue = val;
 
-    position_thumb_x(s_thumb_hue, 524, (float)val / 360.0f);
+    position_thumb_x(s_thumb_hue, GRAD_W, (float)val / 360.0f);
     if (s_val_hue) {
         char buf[16];
         snprintf(buf, sizeof(buf), "%u°", val);
@@ -853,14 +909,12 @@ static void on_slider_hue_touch(lv_event_t *e) {
 }
 
 static void on_slider_sat_touch(lv_event_t *e) {
-    lv_obj_t *track = lv_event_get_target(e);
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
-    float r = calc_horiz_ratio(track);
-    uint8_t val = (uint8_t)lroundf(r * 100.0f);
-    if (val == f->sat && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
+    uint8_t val = slider_value(e, f->sat, 0, 100, 1, 1, false);
+    if (val == f->sat) return;
     f->sat = val;
 
-    if (s_fill_sat) lv_obj_set_width(s_fill_sat, (int32_t)((val * 522) / 100));
+    if (s_fill_sat) lv_obj_set_width(s_fill_sat, (int32_t)((val * (GRAD_W - 2)) / 100));
     if (s_val_sat) {
         char buf[16];
         snprintf(buf, sizeof(buf), "%u%%", val);
@@ -896,14 +950,12 @@ static void on_fx_click(lv_event_t *e) {
 }
 
 static void on_slider_fxspd_touch(lv_event_t *e) {
-    lv_obj_t *track = lv_event_get_target(e);
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
-    float r = calc_horiz_ratio(track);
-    uint8_t val = (uint8_t)(1 + lroundf(r * 9.0f));
-    if (val == f->fx_speed && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
+    uint8_t val = slider_value(e, f->fx_speed, 1, 10, 1, 1, false);
+    if (val == f->fx_speed) return;
     f->fx_speed = val;
 
-    if (s_fill_fxspd) lv_obj_set_width(s_fill_fxspd, (int32_t)(((val - 1) * 522) / 9));
+    if (s_fill_fxspd) lv_obj_set_width(s_fill_fxspd, (int32_t)(((val - 1) * (GRAD_W - 2)) / 9));
     if (s_val_fxspd) {
         char buf[16];
         snprintf(buf, sizeof(buf), "Lv.%u", val);
@@ -974,10 +1026,8 @@ static void on_model_pwr_click(lv_event_t *e) {
 static void on_slider_model_int_touch(lv_event_t *e) {
     lv_obj_t *track = lv_event_get_target(e);
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
-    float r = calc_horiz_ratio(track);
-    uint8_t val = (uint8_t)(lroundf(r * 20.0f) * 5);
-    if (val > 100) val = 100;
-    if (val == f->model_int && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
+    uint8_t val = slider_value(e, f->model_int, 0, 100, 5, 1, false);
+    if (val == f->model_int) return;
     f->model_int = val;
     if (val > 0 && !f->model_on) f->model_on = true;
 
@@ -1007,16 +1057,16 @@ static void on_flash_test_click(lv_event_t *e) {
 // Helper: Build Horizontal Touch Slider Block
 // ============================================================================
 static lv_obj_t *create_slider_block(lv_obj_t *parent, const char *title, const char *val_text,
-                                     int32_t track_h, lv_obj_t **out_val_lbl) {
+                                     int32_t track_h, lv_obj_t **out_val_lbl, lv_event_cb_t cb) {
     lv_obj_t *blk = lv_obj_create(parent);
     style_clean_box(blk);
-    lv_obj_set_size(blk, 524, 22 + 6 + track_h);
+    lv_obj_set_size(blk, SLIDER_W, 22 + 6 + track_h);
     lv_obj_set_flex_flow(blk, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(blk, 6, 0);
 
     lv_obj_t *hdr = lv_obj_create(blk);
     style_clean_box(hdr);
-    lv_obj_set_size(hdr, 524, 22);
+    lv_obj_set_size(hdr, SLIDER_W, 22);
     lv_obj_set_flex_flow(hdr, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(hdr, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
@@ -1031,16 +1081,7 @@ static lv_obj_t *create_slider_block(lv_obj_t *parent, const char *title, const 
     lv_obj_set_style_text_color(l_val, COL_TEXT_MAIN, 0);
     if (out_val_lbl) *out_val_lbl = l_val;
 
-    lv_obj_t *track = lv_obj_create(blk);
-    style_clean_box(track);
-    lv_obj_set_size(track, 524, track_h);
-    lv_obj_set_style_bg_color(track, COL_BG_CARD, 0);
-    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(track, 10, 0);
-    lv_obj_set_style_border_width(track, 1, 0);
-    lv_obj_set_style_border_color(track, COL_BORDER, 0);
-    lv_obj_add_flag(track, LV_OBJ_FLAG_CLICKABLE);
-    return track;
+    return create_slider_track(blk, SLIDER_W, track_h, COL_BG_CARD, cb);
 }
 
 static lv_obj_t *create_fill_bar(lv_obj_t *track, int32_t width_px, int32_t height_px,
@@ -1070,7 +1111,7 @@ static lv_obj_t *create_thumb_line(lv_obj_t *track, int32_t track_h, float ratio
     lv_obj_set_style_border_width(thumb, 1, 0);
     lv_obj_set_style_border_color(thumb, lv_color_hex(0x111827), 0);
     lv_obj_clear_flag(thumb, LV_OBJ_FLAG_CLICKABLE);
-    position_thumb_x(thumb, 524, ratio);
+    position_thumb_x(thumb, GRAD_W, ratio);
     return thumb;
 }
 
@@ -1518,19 +1559,8 @@ static void render_control_page(void) {
         lv_obj_set_style_text_color(mpwr_l, sel->model_on ? COL_GREEN : COL_TEXT_MUTED, 0);
         lv_obj_center(mpwr_l);
 
-        lv_obj_t *msl = lv_obj_create(mbox);
-        style_clean_box(msl);
-        lv_obj_set_size(msl, 270, 44);
-        lv_obj_set_style_bg_color(msl, COL_BG_BAR, 0);
-        lv_obj_set_style_bg_opa(msl, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(msl, 10, 0);
-        lv_obj_set_style_border_width(msl, 1, 0);
-        lv_obj_set_style_border_color(msl, COL_BORDER, 0);
-        lv_obj_add_flag(msl, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(msl, on_slider_model_int_touch, LV_EVENT_PRESSED, NULL);
-        lv_obj_add_event_cb(msl, on_slider_model_int_touch, LV_EVENT_PRESSING, NULL);
-
-        s_fill_model_int = create_fill_bar(msl, (sel->model_int * 268) / 100, 42, COL_AMBER_DIM, COL_AMBER);
+        lv_obj_t *msl = create_slider_track(mbox, 270, 44, COL_BG_BAR, on_slider_model_int_touch);
+        s_fill_model_int = create_fill_bar(msl, (sel->model_int * (TRACK_W(270) - 2)) / 100, 42, COL_AMBER_DIM, COL_AMBER);
 
         char mbuf[12];
         snprintf(mbuf, sizeof(mbuf), "%u%%", sel->model_int);
@@ -1633,10 +1663,8 @@ static void render_control_page(void) {
             lv_obj_set_style_pad_row(body, 27, 0);
         }
         // 1. Intensity slider
-        lv_obj_t *tr_int = create_slider_block(body, "亮度 Intensity", int_buf, 52, &s_val_int);
-        s_fill_int = create_fill_bar(tr_int, (sel->intensity * 522) / 100, 50, COL_AMBER_DIM, COL_AMBER);
-        lv_obj_add_event_cb(tr_int, on_slider_int_touch, LV_EVENT_PRESSED, NULL);
-        lv_obj_add_event_cb(tr_int, on_slider_int_touch, LV_EVENT_PRESSING, NULL);
+        lv_obj_t *tr_int = create_slider_block(body, "亮度 Intensity", int_buf, 52, &s_val_int, on_slider_int_touch);
+        s_fill_int = create_fill_bar(tr_int, (sel->intensity * (GRAD_W - 2)) / 100, 50, COL_AMBER_DIM, COL_AMBER);
 
         // 2. CCT gradient slider
         char cct_buf[16];
@@ -1645,7 +1673,7 @@ static void render_control_page(void) {
         update_cct_gradient(profile);
         char range[48];
         snprintf(range, sizeof(range), UI_CCT_RANGE, profile->min_k, profile->max_k);
-        lv_obj_t *tr_cct = create_slider_block(body, range, cct_buf, 52, &s_val_cct);
+        lv_obj_t *tr_cct = create_slider_block(body, range, cct_buf, 52, &s_val_cct, on_slider_cct_touch);
         lv_obj_set_style_bg_opa(tr_cct, LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_width(tr_cct, 0, 0);
         if (s_tex_cct) {
@@ -1656,44 +1684,12 @@ static void render_control_page(void) {
         }
         float cct_r = (float)(sel->cct - profile->min_k) / (profile->max_k - profile->min_k);
         s_thumb_cct = create_thumb_line(tr_cct, 52, cct_r);
-        lv_obj_add_event_cb(tr_cct, on_slider_cct_touch, LV_EVENT_PRESSED, NULL);
-        lv_obj_add_event_cb(tr_cct, on_slider_cct_touch, LV_EVENT_PRESSING, NULL);
-
-        // 3. 5 Quick CCT Preset Buttons
-        lv_obj_t *prow = lv_obj_create(body);
-        style_clean_box(prow);
-        lv_obj_set_size(prow, 524, 40);
-        lv_obj_set_flex_flow(prow, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(prow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-        for (int i = 0; i < 5; i++) {
-            bool act = (sel->cct == amaran_cct_preset(profile, i));
-            lv_obj_t *pb = lv_obj_create(prow);
-            style_clean_box(pb);
-            lv_obj_set_size(pb, 98, 40);
-            lv_obj_set_style_radius(pb, 8, 0);
-            lv_obj_set_style_bg_color(pb, act ? COL_AMBER_DARK : COL_BG_CARD, 0);
-            lv_obj_set_style_bg_opa(pb, LV_OPA_COVER, 0);
-            lv_obj_set_style_border_width(pb, 1, 0);
-            lv_obj_set_style_border_color(pb, act ? COL_AMBER : COL_BORDER, 0);
-            lv_obj_add_flag(pb, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_add_event_cb(pb, on_cct_preset_click, LV_EVENT_CLICKED, (void *)(uintptr_t)amaran_cct_preset(profile, i));
-            s_cct_preset_btns[i] = pb;
-
-            char kb[12];
-            snprintf(kb, sizeof(kb), "%uK", amaran_cct_preset(profile, i));
-            lv_obj_t *kl = lv_label_create(pb);
-            lv_label_set_text(kl, kb);
-            lv_obj_set_style_text_font(kl, &ui_font_14, 0);
-            lv_obj_set_style_text_color(kl, act ? COL_AMBER : COL_TEXT_SUB, 0);
-            lv_obj_center(kl);
-        }
 
         if (fixture_gm_scale(sel) != GM_NONE) {
             char gm_buf[24];
             format_gm(sel, gm_buf, sizeof(gm_buf));
 
-            lv_obj_t *tr_gm = create_slider_block(body, "绿 / 洋红偏移 (G/M)", gm_buf, 44, &s_val_gm);
+            lv_obj_t *tr_gm = create_slider_block(body, "绿 / 洋红偏移 (G/M)", gm_buf, 44, &s_val_gm, on_slider_gm_touch);
             lv_obj_set_style_bg_opa(tr_gm, LV_OPA_TRANSP, 0);
             lv_obj_set_style_border_width(tr_gm, 0, 0);
             if (s_tex_gm) {
@@ -1703,14 +1699,12 @@ static void render_control_page(void) {
                 lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
             }
             s_thumb_gm = create_thumb_line(tr_gm, 44, (float)(sel->gm + 100) / 200.0f);
-            lv_obj_add_event_cb(tr_gm, on_slider_gm_touch, LV_EVENT_PRESSED, NULL);
-            lv_obj_add_event_cb(tr_gm, on_slider_gm_touch, LV_EVENT_PRESSING, NULL);
         }
     } else if (sel->mode == LIGHT_MODE_HSI) {
         // 1. Hue Rainbow
         char hue_buf[16];
         snprintf(hue_buf, sizeof(hue_buf), "%u°", sel->hue);
-        lv_obj_t *tr_hue = create_slider_block(body, "色相 Hue (0° - 360°)", hue_buf, 52, &s_val_hue);
+        lv_obj_t *tr_hue = create_slider_block(body, "色相 Hue (0° - 360°)", hue_buf, 52, &s_val_hue, on_slider_hue_touch);
         lv_obj_set_style_bg_opa(tr_hue, LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_width(tr_hue, 0, 0);
         if (s_tex_hue) {
@@ -1720,23 +1714,17 @@ static void render_control_page(void) {
             lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
         }
         s_thumb_hue = create_thumb_line(tr_hue, 52, (float)sel->hue / 360.0f);
-        lv_obj_add_event_cb(tr_hue, on_slider_hue_touch, LV_EVENT_PRESSED, NULL);
-        lv_obj_add_event_cb(tr_hue, on_slider_hue_touch, LV_EVENT_PRESSING, NULL);
 
         // 2. Saturation
         char sat_buf[16];
         snprintf(sat_buf, sizeof(sat_buf), "%u%%", sel->sat);
-        lv_obj_t *tr_sat = create_slider_block(body, "饱和度 Saturation", sat_buf, 52, &s_val_sat);
+        lv_obj_t *tr_sat = create_slider_block(body, "饱和度 Saturation", sat_buf, 52, &s_val_sat, on_slider_sat_touch);
         lv_color_t sat_col = lv_color_hex(hsl_to_rgb24(sel->hue, 85, 45));
-        s_fill_sat = create_fill_bar(tr_sat, (sel->sat * 522) / 100, 50, sat_col, COL_TEXT_MAIN);
-        lv_obj_add_event_cb(tr_sat, on_slider_sat_touch, LV_EVENT_PRESSED, NULL);
-        lv_obj_add_event_cb(tr_sat, on_slider_sat_touch, LV_EVENT_PRESSING, NULL);
+        s_fill_sat = create_fill_bar(tr_sat, (sel->sat * (GRAD_W - 2)) / 100, 50, sat_col, COL_TEXT_MAIN);
 
         // 3. Intensity
-        lv_obj_t *tr_int = create_slider_block(body, "亮度 Intensity", int_buf, 52, &s_val_int);
-        s_fill_int = create_fill_bar(tr_int, (sel->intensity * 522) / 100, 50, COL_AMBER_DIM, COL_AMBER);
-        lv_obj_add_event_cb(tr_int, on_slider_int_touch, LV_EVENT_PRESSED, NULL);
-        lv_obj_add_event_cb(tr_int, on_slider_int_touch, LV_EVENT_PRESSING, NULL);
+        lv_obj_t *tr_int = create_slider_block(body, "亮度 Intensity", int_buf, 52, &s_val_int, on_slider_int_touch);
+        s_fill_int = create_fill_bar(tr_int, (sel->intensity * (GRAD_W - 2)) / 100, 50, COL_AMBER_DIM, COL_AMBER);
 
         // 4. 6 Gel Swatches
         lv_obj_t *grow = lv_obj_create(body);
@@ -1880,18 +1868,8 @@ static void render_control_page(void) {
         lv_obj_set_style_text_font(s_val_int, &ui_font_14, 0);
         lv_obj_set_style_text_color(s_val_int, COL_TEXT_MAIN, 0);
 
-        lv_obj_t *tr_wint = lv_obj_create(iblk);
-        style_clean_box(tr_wint);
-        lv_obj_set_size(tr_wint, 212, 48);
-        lv_obj_set_style_bg_color(tr_wint, COL_BG_CARD, 0);
-        lv_obj_set_style_bg_opa(tr_wint, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(tr_wint, 10, 0);
-        lv_obj_set_style_border_width(tr_wint, 1, 0);
-        lv_obj_set_style_border_color(tr_wint, COL_BORDER, 0);
-        lv_obj_add_flag(tr_wint, LV_OBJ_FLAG_CLICKABLE);
-        s_fill_int = create_fill_bar(tr_wint, (sel->intensity * 210) / 100, 46, COL_AMBER_DIM, COL_AMBER);
-        lv_obj_add_event_cb(tr_wint, on_slider_int_touch, LV_EVENT_PRESSED, NULL);
-        lv_obj_add_event_cb(tr_wint, on_slider_int_touch, LV_EVENT_PRESSING, NULL);
+        lv_obj_t *tr_wint = create_slider_track(iblk, 212, 48, COL_BG_CARD, on_slider_int_touch);
+        s_fill_int = create_fill_bar(tr_wint, (sel->intensity * (TRACK_W(212) - 2)) / 100, 46, COL_AMBER_DIM, COL_AMBER);
 
         // 4. 3x2 Quick Gel Swatches
         lv_obj_t *ggrid = lv_obj_create(rcol);
@@ -1959,15 +1937,11 @@ static void render_control_page(void) {
 
         char sp_buf[16];
         snprintf(sp_buf, sizeof(sp_buf), "Lv.%u", sel->fx_speed);
-        lv_obj_t *tr_sp = create_slider_block(body, "特效频率 / 速度 (1 - 10)", sp_buf, 46, &s_val_fxspd);
-        s_fill_fxspd = create_fill_bar(tr_sp, ((sel->fx_speed - 1) * 522) / 9, 44, COL_PURPLE_DIM, COL_PURPLE);
-        lv_obj_add_event_cb(tr_sp, on_slider_fxspd_touch, LV_EVENT_PRESSED, NULL);
-        lv_obj_add_event_cb(tr_sp, on_slider_fxspd_touch, LV_EVENT_PRESSING, NULL);
+        lv_obj_t *tr_sp = create_slider_block(body, "特效频率 / 速度 (1 - 10)", sp_buf, 46, &s_val_fxspd, on_slider_fxspd_touch);
+        s_fill_fxspd = create_fill_bar(tr_sp, ((sel->fx_speed - 1) * (GRAD_W - 2)) / 9, 44, COL_PURPLE_DIM, COL_PURPLE);
 
-        lv_obj_t *tr_int = create_slider_block(body, "亮度 Intensity", int_buf, 44, &s_val_int);
-        s_fill_int = create_fill_bar(tr_int, (sel->intensity * 522) / 100, 42, COL_AMBER_DIM, COL_AMBER);
-        lv_obj_add_event_cb(tr_int, on_slider_int_touch, LV_EVENT_PRESSED, NULL);
-        lv_obj_add_event_cb(tr_int, on_slider_int_touch, LV_EVENT_PRESSING, NULL);
+        lv_obj_t *tr_int = create_slider_block(body, "亮度 Intensity", int_buf, 44, &s_val_int, on_slider_int_touch);
+        s_fill_int = create_fill_bar(tr_int, (sel->intensity * (GRAD_W - 2)) / 100, 42, COL_AMBER_DIM, COL_AMBER);
     }
 }
 
@@ -1994,32 +1968,30 @@ static void sync_all_mixer_eff_ui(void) {
             lv_label_set_text(s_mix_sub[i], sb);
         }
         if (s_mix_eff[i]) {
-            lv_obj_set_height(s_mix_eff[i], (eff * 242) / 100);
+            lv_obj_set_height(s_mix_eff[i], (eff * FADER_H) / 100);
         }
     }
 }
 
 static void on_mixer_fader_touch(lv_event_t *e) {
-    lv_obj_t *track = lv_event_get_target(e);
     uint8_t fid = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
     if (fid >= FIXTURE_COUNT) return;
     fixture_t *f = &g_console.fixtures[fid];
-    float r = calc_vert_ratio(track);
 
     if (f->type == FIXTURE_TYPE_FLASH) {
-        uint8_t val = (uint8_t)lroundf(r * (float)(AD200_STEP_COUNT - 1));
-        if (val == f->power_idx && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
+        uint8_t val = slider_value(e, f->power_idx, 0, AD200_STEP_COUNT - 1, 1, 1, true);
+        if (val == f->power_idx) return;
         f->power_idx = val;
         float snapped = (float)val / (float)(AD200_STEP_COUNT - 1);
         if (s_mix_val[fid]) lv_label_set_text(s_mix_val[fid], k_ad200_steps[val].main_str);
-        if (s_mix_fill[fid]) lv_obj_set_height(s_mix_fill[fid], (int32_t)lroundf(snapped * 242.0f));
-        if (s_mix_cap[fid]) position_cap_y(s_mix_cap[fid], 242, snapped);
+        if (s_mix_fill[fid]) lv_obj_set_height(s_mix_fill[fid], (int32_t)lroundf(snapped * FADER_H));
+        if (s_mix_cap[fid]) position_cap_y(s_mix_cap[fid], FADER_H, snapped);
         char act[32];
         snprintf(act, sizeof(act), "推子台功率 %s%s", k_ad200_steps[val].main_str, k_ad200_steps[val].sub_str);
         ble_mock_emit_fixture(f, act, fid);
     } else {
-        uint8_t val = (uint8_t)lroundf(r * 100.0f);
-        if (val == f->intensity && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
+        uint8_t val = slider_value(e, f->intensity, 0, 100, 1, 1, true);
+        if (val == f->intensity) return;
         f->intensity = val;
         uint8_t eff = fixture_get_effective_intensity(f);
         float snapped = (float)val / 100.0f;
@@ -2033,9 +2005,9 @@ static void on_mixer_fader_touch(lv_event_t *e) {
             snprintf(sb, sizeof(sb), "实出 %u%%", eff);
             lv_label_set_text(s_mix_sub[fid], sb);
         }
-        if (s_mix_fill[fid]) lv_obj_set_height(s_mix_fill[fid], (int32_t)((val * 242) / 100));
-        if (s_mix_eff[fid]) lv_obj_set_height(s_mix_eff[fid], (int32_t)((eff * 242) / 100));
-        if (s_mix_cap[fid]) position_cap_y(s_mix_cap[fid], 242, snapped);
+        if (s_mix_fill[fid]) lv_obj_set_height(s_mix_fill[fid], (int32_t)((val * FADER_H) / 100));
+        if (s_mix_eff[fid]) lv_obj_set_height(s_mix_eff[fid], (int32_t)((eff * FADER_H) / 100));
+        if (s_mix_cap[fid]) position_cap_y(s_mix_cap[fid], FADER_H, snapped);
         char act[36];
         snprintf(act, sizeof(act), "推子台亮度 %u%% (实出 %u%%)", val, eff);
         ble_mock_emit_fixture(f, act, fid);
@@ -2052,10 +2024,8 @@ static void on_mixer_pwr_click(lv_event_t *e) {
 }
 
 static void on_master_fader_touch(lv_event_t *e) {
-    lv_obj_t *track = lv_event_get_target(e);
-    float r = calc_vert_ratio(track);
-    uint8_t val = (uint8_t)lroundf(r * 100.0f);
-    if (val == g_console.master_dimmer && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
+    uint8_t val = slider_value(e, g_console.master_dimmer, 0, 100, 1, 1, true);
+    if (val == g_console.master_dimmer) return;
     g_console.master_dimmer = val;
 
     if (s_mix_master_val) {
@@ -2063,8 +2033,8 @@ static void on_master_fader_touch(lv_event_t *e) {
         snprintf(mb, sizeof(mb), "%u%%", val);
         lv_label_set_text(s_mix_master_val, mb);
     }
-    if (s_mix_master_fill) lv_obj_set_height(s_mix_master_fill, (val * 242) / 100);
-    if (s_mix_master_cap) position_cap_y(s_mix_master_cap, 242, (float)val / 100.0f);
+    if (s_mix_master_fill) lv_obj_set_height(s_mix_master_fill, (val * FADER_H) / 100);
+    if (s_mix_master_cap) position_cap_y(s_mix_master_cap, FADER_H, (float)val / 100.0f);
 
     bool act = (val < 100);
     if (s_mix_reset_btn) {
@@ -2110,8 +2080,14 @@ static lv_obj_t *create_fader_cap(lv_obj_t *track, lv_color_t bg, lv_color_t bor
     lv_obj_center(line);
     lv_obj_clear_flag(line, LV_OBJ_FLAG_CLICKABLE);
 
-    position_cap_y(cap, 242, ratio);
+    position_cap_y(cap, FADER_H, ratio);
     return cap;
+}
+
+static void create_fader_steps(lv_obj_t *strip, lv_obj_t *track) {
+    lv_obj_t *row = create_step_row(strip, 106, 44);
+    create_step_button(row, track, -1, 44);
+    create_step_button(row, track, 1, 44);
 }
 
 static void render_mixer_page(void) {
@@ -2200,23 +2176,22 @@ static void render_mixer_page(void) {
         lv_obj_set_style_text_font(s_mix_sub[i], &ui_font_12, 0);
         lv_obj_set_style_text_color(s_mix_sub[i], (!is_flash && scaled) ? COL_AMBER : COL_TEXT_MUTED, 0);
 
-        // Vertical Fader Track (54 x 244)
+        // Vertical fader track
         lv_obj_t *tr = lv_obj_create(strip);
         style_clean_box(tr);
-        lv_obj_set_size(tr, 54, 244);
+        lv_obj_set_size(tr, 54, FADER_H + 2);
         lv_obj_set_style_bg_color(tr, COL_BG_TRACK, 0);
         lv_obj_set_style_bg_opa(tr, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(tr, 10, 0);
         lv_obj_set_style_border_width(tr, 1, 0);
         lv_obj_set_style_border_color(tr, COL_BORDER, 0);
         lv_obj_add_flag(tr, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(tr, on_mixer_fader_touch, LV_EVENT_PRESSED, (void *)(uintptr_t)f->id);
-        lv_obj_add_event_cb(tr, on_mixer_fader_touch, LV_EVENT_PRESSING, (void *)(uintptr_t)f->id);
+        bind_slider(tr, on_mixer_fader_touch, (void *)(uintptr_t)f->id);
 
         // Base fill
         lv_obj_t *bf = lv_obj_create(tr);
         style_clean_box(bf);
-        lv_obj_set_size(bf, 52, (int32_t)lroundf(ratio * 242.0f));
+        lv_obj_set_size(bf, 52, (int32_t)lroundf(ratio * FADER_H));
         lv_obj_align(bf, LV_ALIGN_BOTTOM_LEFT, 0, 0);
         lv_obj_set_style_radius(bf, 8, 0);
         lv_obj_set_style_bg_color(bf, is_flash ? COL_AMBER_DIM : lv_color_hex(0x282C36), 0);
@@ -2227,7 +2202,7 @@ static void render_mixer_page(void) {
         if (!is_flash) {
             lv_obj_t *ef = lv_obj_create(tr);
             style_clean_box(ef);
-            lv_obj_set_size(ef, 52, (eff * 242) / 100);
+            lv_obj_set_size(ef, 52, (eff * FADER_H) / 100);
             lv_obj_align(ef, LV_ALIGN_BOTTOM_LEFT, 0, 0);
             lv_obj_set_style_radius(ef, 8, 0);
             lv_obj_set_style_bg_color(ef, dot_col, 0);
@@ -2244,6 +2219,8 @@ static void render_mixer_page(void) {
         }
 
         s_mix_cap[i] = create_fader_cap(tr, lv_color_hex(0xE5E7EB), lv_color_hex(0x111827), ratio);
+
+        create_fader_steps(strip, tr);
 
         // ON / MUTE button
         lv_obj_t *btn = lv_obj_create(strip);
@@ -2313,19 +2290,18 @@ static void render_mixer_page(void) {
 
     lv_obj_t *mtr = lv_obj_create(mstrip);
     style_clean_box(mtr);
-    lv_obj_set_size(mtr, 54, 244);
+    lv_obj_set_size(mtr, 54, FADER_H + 2);
     lv_obj_set_style_bg_color(mtr, COL_BG_TRACK, 0);
     lv_obj_set_style_bg_opa(mtr, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(mtr, 10, 0);
     lv_obj_set_style_border_width(mtr, 1, 0);
     lv_obj_set_style_border_color(mtr, lv_color_hex(0x9A5B0C), 0);
     lv_obj_add_flag(mtr, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(mtr, on_master_fader_touch, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(mtr, on_master_fader_touch, LV_EVENT_PRESSING, NULL);
+    bind_slider(mtr, on_master_fader_touch, NULL);
 
     s_mix_master_fill = lv_obj_create(mtr);
     style_clean_box(s_mix_master_fill);
-    lv_obj_set_size(s_mix_master_fill, 52, (g_console.master_dimmer * 242) / 100);
+    lv_obj_set_size(s_mix_master_fill, 52, (g_console.master_dimmer * FADER_H) / 100);
     lv_obj_align(s_mix_master_fill, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_set_style_radius(s_mix_master_fill, 8, 0);
     lv_obj_set_style_bg_color(s_mix_master_fill, COL_AMBER_DIM, 0);
@@ -2336,6 +2312,8 @@ static void render_mixer_page(void) {
     lv_obj_clear_flag(s_mix_master_fill, LV_OBJ_FLAG_CLICKABLE);
 
     s_mix_master_cap = create_fader_cap(mtr, COL_AMBER, lv_color_hex(0xFFF7ED), (float)g_console.master_dimmer / 100.0f);
+
+    create_fader_steps(mstrip, mtr);
 
     s_mix_reset_btn = lv_obj_create(mstrip);
     style_clean_box(s_mix_reset_btn);
@@ -2523,10 +2501,8 @@ static void render_scenes_page(void) {
 // ============================================================================
 static void on_slider_bright_touch(lv_event_t *e) {
     lv_obj_t *track = lv_event_get_target(e);
-    float r = calc_horiz_ratio(track);
-    uint8_t val = (uint8_t)(10 + lroundf(r * 90.0f));
-    if (val > 100) val = 100;
-    if (val == g_console.brightness && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
+    uint8_t val = slider_value(e, g_console.brightness, 10, 100, 1, 1, false);
+    if (val == g_console.brightness) return;
     g_console.brightness = val;
 
     int32_t tw = lv_obj_get_width(track) - 2;
@@ -2971,20 +2947,9 @@ static void render_settings_page(void) {
     lv_obj_set_style_text_font(s_val_bright, &ui_font_16, 0);
     lv_obj_set_style_text_color(s_val_bright, COL_AMBER, 0);
 
-    lv_obj_t *tr_b = lv_obj_create(c1);
-    style_clean_box(tr_b);
-    lv_obj_set_pos(tr_b, 0, 32);
-    lv_obj_set_size(tr_b, 349, 44);
-    lv_obj_set_style_bg_color(tr_b, COL_BG_BAR, 0);
-    lv_obj_set_style_bg_opa(tr_b, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(tr_b, 10, 0);
-    lv_obj_set_style_border_width(tr_b, 1, 0);
-    lv_obj_set_style_border_color(tr_b, COL_BORDER, 0);
-    lv_obj_add_flag(tr_b, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(tr_b, on_slider_bright_touch, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(tr_b, on_slider_bright_touch, LV_EVENT_PRESSING, NULL);
-
-    int32_t bw = (int32_t)lroundf(((float)(g_console.brightness - 10) / 90.0f) * 347.0f);
+    lv_obj_t *tr_b = create_slider_track(c1, 349, 44, COL_BG_BAR, on_slider_bright_touch);
+    lv_obj_set_pos(lv_obj_get_parent(tr_b), 0, 32);
+    int32_t bw = (int32_t)lroundf(((float)(g_console.brightness - 10) / 90.0f) * (TRACK_W(349) - 2));
     s_fill_bright = create_fill_bar(tr_b, bw, 42, COL_AMBER_DIM, COL_AMBER);
 
     // Card 2: Auto Sleep Time
@@ -3257,6 +3222,9 @@ static void remote_sync_timer_cb(lv_timer_t *t) {
         s_remote_dirty = true;
     }
     if (!s_remote_dirty || (s_model_picker && lv_dropdown_is_open(s_model_picker))) return;
+    // Keep the active drag / long press alive while other fixtures report status.
+    lv_indev_t *touch = lv_indev_get_next(NULL);
+    if (touch && lv_indev_get_state(touch) == LV_INDEV_STATE_PRESSED) return;
     s_remote_dirty = false;
     render_screen();
 }

@@ -13,10 +13,6 @@ static void check_profile(const char *name, amaran_model_t id, uint16_t min, uin
     if (id) assert(p->kind == (gm == GM_NONE ? AMARAN_KIND_BI_COLOR : AMARAN_KIND_RGB_CCT));
     assert(amaran_limit_cct(p, 0) == min);
     assert(amaran_limit_cct(p, 20000) == max);
-    assert(amaran_cct_preset(p, 0) == min && amaran_cct_preset(p, 4) == max);
-    for (unsigned i = 1; i < 5; ++i) {
-        assert(amaran_cct_preset(p, i - 1) < amaran_cct_preset(p, i));
-    }
     for (int k = min; k <= max; k += 100) {
         assert(amaran_limit_cct(p, k) == k);
         for (int step = -10; step <= 10; ++step) {
@@ -48,5 +44,5 @@ int main(void) {
     assert(amaran_identify("25cPro") == AMARAN_UNKNOWN);
     assert(amaran_identify("1300c") == AMARAN_UNKNOWN);
     assert(amaran_identify(NULL) == AMARAN_UNKNOWN);
-    puts("Amaran identification, presets, CCT bounds and Telink round trips passed");
+    puts("Amaran identification, CCT bounds and Telink round trips passed");
 }

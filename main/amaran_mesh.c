@@ -68,6 +68,7 @@ static uint32_t s_tx_count = 0;
 static uint32_t s_tx_err_count = 0;
 static uint32_t s_rx_snoop_count = 0;
 static esp_timer_handle_t s_refresh_timer = NULL;
+static TaskHandle_t s_poll_task;
 static esp_timer_handle_t s_pair_watchdog = NULL;
 static esp_timer_handle_t s_post_prov_timer = NULL;
 static SemaphoreHandle_t s_lock = NULL;
@@ -1213,7 +1214,9 @@ static void custom_model_cb(esp_ble_mesh_model_cb_event_t event,
 /* ---- Debounced Refresh & Periodic Poll Task ----------------------------- */
 static void refresh_timer_cb(void *arg) {
     (void)arg;
-    amaran_mesh_poll_all();
+    // Polling waits 45 ms per node. Blocking esp_timer here also stops the
+    // LVGL tick, losing short taps during the post-adjustment refresh.
+    if (s_poll_task) xTaskNotifyGive(s_poll_task);
 }
 
 static void mesh_poll_task(void *arg) {
@@ -1240,7 +1243,7 @@ static void mesh_poll_task(void *arg) {
         if (s_provisioned && !pairing_active) {
             amaran_mesh_poll_all();
         }
-        vTaskDelay(pdMS_TO_TICKS(POLL_INTERVAL_MS));
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(POLL_INTERVAL_MS));
     }
 }
 
@@ -1311,7 +1314,9 @@ esp_err_t amaran_mesh_init(amaran_status_cb_t status_cb) {
     };
     esp_timer_create(&pp_args, &s_post_prov_timer);
 
-    xTaskCreatePinnedToCore(mesh_poll_task, "amaran_poll", 3072, NULL, 3, NULL, 0);
+    if (xTaskCreatePinnedToCore(mesh_poll_task, "amaran_poll", 3072, NULL, 3, &s_poll_task, 0) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }
 
