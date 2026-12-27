@@ -20,9 +20,17 @@
 - 色温可拖动粗调，也可用加减键逐档调整。每档 100 K，避免设置灯具无法回读的中间值。切换型号、调用场景和发送前都会限制输出范围，超出型号范围的回报不会覆盖当前色温。G/M 保留原场景存储格式，界面换算到灯具的刻度。色条仅用于预览。
 - 串口 `STATE` 返回当前灯的 `model`、`manual`、`min_k`、`max_k`。空型号表示待确认，`manual=1` 表示手动指定。
 
+## 灯具状态
+
+控灯页和设置页将在线灯具排在前面，组内保持原有顺序。推子台的通道位置保持固定，场景和配对关系不变。
+
+- **在线** 表示灯具已响应且电源开启。控灯卡片保留亮度和色温、色相或特效参数，亮度为 0% 也可处于开启状态。
+- **已关闭** 表示灯具已响应，电源关闭。
+- **下线** 表示本次启动后尚未收到该灯的有效 Mesh 状态，或距上次有效状态已满 45 秒。下线灯具在列表底部灰显，收到回复后自动回到在线组。
+
 ## 微调
 
-横向滑块左减右加，推子台的每个通道和总控在推子下方各有一对按钮。点按调一档，长按连续调节，到上下限停止。
+横向滑块左减右加，推子台的每个通道和总控在推子下方各有一对按钮。按下立即调一档，按住约 350 毫秒后开始连调，重复间隔设为 90 毫秒（实际速度受界面刷新影响），松手或到达上下限时停止。
 
 | 控制项 | 单次步长 |
 | --- | --- |
@@ -32,13 +40,15 @@
 | G/M | 1 档，150c 和 300c 显示为 0.1 |
 | 特效速度、闪光功率 | 1 档 |
 
-在项目根目录运行型号识别、微调边界和 Telink 编解码测试。
+在项目根目录运行型号识别、微调边界、在线状态、排序和 Telink 编解码测试。
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_amaran.c main/amaran_profile.c main/amaran_telink.c -o /tmp/test_amaran
 /tmp/test_amaran
 cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_slider_steps.c main/amaran_profile.c -o /tmp/test_slider_steps
 /tmp/test_slider_steps
+cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_fixture_status.c -o /tmp/test_fixture_status
+/tmp/test_fixture_status
 ```
 
 ## 构建与烧录

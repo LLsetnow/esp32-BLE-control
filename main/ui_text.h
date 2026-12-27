@@ -1,6 +1,6 @@
 #pragma once
 
-// Simplified Chinese strings for fixture settings.
+// Simplified Chinese strings for fixture controls and settings.
 #define UI_MODEL_AUTO     "自动识别"
 #define UI_MODEL_CHOOSE   "设置型号"
 #define UI_MODEL_DETECTED "自动 · %s"
@@ -10,3 +10,17 @@
 #define UI_GM_NEUTRAL     "0 (中性)"
 #define UI_GM_STEPS       "%+d %s"
 #define UI_GM_TENTHS      "%c%d.%d %s"
+
+#define UI_OFFLINE        "下线"
+#define UI_ONLINE         "在线"
+#define UI_POWER_OFF      "已关闭"
+#define UI_OUTPUT_OFFLINE "● 下线"
+#define UI_LIVE_CCT       "在线  %s · %uK"
+#define UI_LIVE_HUE       "在线  %s · H%u°"
+#define UI_LIVE_FX        "在线  %s · %s"
+#define UI_FLASH_WHOLE    "整档"
+#define UI_FLASH_EV       "EV 曝光补偿"
+#define UI_FLASH_TIMES    "%u 次频闪"
+#define UI_FLASH_HINT_M   "手动功率 (1/256 ~ 1/1 · 1/3 档步进)"
+#define UI_FLASH_HINT_TTL "TTL 自动测光补偿 (-3.0 ~ +3.0 EV)"
+#define UI_FLASH_HINT_MULTI "Multi 频闪模式 (点击 +/- 调节频率)"

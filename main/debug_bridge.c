@@ -176,25 +176,26 @@ static void handle_mesh_cmd(const char *arg) {
     if (strcmp(arg, "STATUS") == 0) {
         amaran_mesh_stats_t st;
         amaran_mesh_get_stats(&st);
+        uint32_t online = console_model_fixture_list().online_mask;
         const amaran_mesh_cfg_t *cfg = amaran_mesh_get_cfg();
         debug_reply(
             "MESH {\"bt\":%d,\"cfg\":%d,\"prov\":%d,\"local\":%d,\"scan\":%d,\"node\":\"0x%04X\",\"iv\":%lu,"
             "\"tx\":%lu,\"tx_err\":%lu,\"rx\":%lu,\"paired\":%u,"
-            "\"slots\":[{\"addr\":\"0x%04X\",\"on\":%d,\"rssi\":%d},"
-            "{\"addr\":\"0x%04X\",\"on\":%d,\"rssi\":%d},"
-            "{\"addr\":\"0x%04X\",\"on\":%d,\"rssi\":%d},"
-            "{\"addr\":\"0x%04X\",\"on\":%d,\"rssi\":%d},"
-            "{\"addr\":\"0x%04X\",\"on\":%d,\"rssi\":%d}]}\n",
+            "\"slots\":[{\"addr\":\"0x%04X\",\"on\":%u,\"rssi\":%d},"
+            "{\"addr\":\"0x%04X\",\"on\":%u,\"rssi\":%d},"
+            "{\"addr\":\"0x%04X\",\"on\":%u,\"rssi\":%d},"
+            "{\"addr\":\"0x%04X\",\"on\":%u,\"rssi\":%d},"
+            "{\"addr\":\"0x%04X\",\"on\":%u,\"rssi\":%d}]}\n",
             st.bt_ready ? 1 : 0, st.configured ? 1 : 0, st.provisioned ? 1 : 0,
             st.local_prov ? 1 : 0, st.scanning ? 1 : 0,
             st.node_addr, (unsigned long)st.iv_index,
             (unsigned long)st.tx_count, (unsigned long)st.tx_err_count, (unsigned long)st.rx_snoop_count,
             console_model_get_paired_count(),
-            cfg->slot_addr[0], g_console.fixtures[0].connected ? 1 : 0, g_console.fixtures[0].rssi,
-            cfg->slot_addr[1], g_console.fixtures[1].connected ? 1 : 0, g_console.fixtures[1].rssi,
-            cfg->slot_addr[2], g_console.fixtures[2].connected ? 1 : 0, g_console.fixtures[2].rssi,
-            cfg->slot_addr[3], g_console.fixtures[3].connected ? 1 : 0, g_console.fixtures[3].rssi,
-            cfg->slot_addr[4], g_console.fixtures[4].connected ? 1 : 0, g_console.fixtures[4].rssi);
+            cfg->slot_addr[0], (online >> 0) & 1u, g_console.fixtures[0].rssi,
+            cfg->slot_addr[1], (online >> 1) & 1u, g_console.fixtures[1].rssi,
+            cfg->slot_addr[2], (online >> 2) & 1u, g_console.fixtures[2].rssi,
+            cfg->slot_addr[3], (online >> 3) & 1u, g_console.fixtures[3].rssi,
+            cfg->slot_addr[4], (online >> 4) & 1u, g_console.fixtures[4].rssi);
         return;
     }
 
