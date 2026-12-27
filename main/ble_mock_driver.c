@@ -173,6 +173,7 @@ void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_st
     if (idx < 0 || idx >= FIXTURE_COUNT) return;
 
     fixture_t *f = &g_console.fixtures[idx];
+    const fixture_t before = *f;
     if (st->is_hs && !f->model && f->type != FIXTURE_TYPE_RGB_CCT && amaran_mesh_confirm_color(f->id, src_addr)) {
         f->type = FIXTURE_TYPE_RGB_CCT;
     }
@@ -200,7 +201,14 @@ void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_st
         }
     }
 
-    ui_console_notify_remote_state();
+    // Rebuilding all controls for each unchanged poll reply can swallow
+    // the next tap. RSSI is only visible on the settings page.
+    if (!before.connected || (g_console.active_tab == TAB_SETTINGS && before.rssi != rssi) ||
+        before.type != f->type || before.on != f->on || before.mode != f->mode ||
+        before.intensity != f->intensity || before.cct != f->cct ||
+        before.gm != f->gm || before.hue != f->hue || before.sat != f->sat) {
+        ui_console_notify_remote_state();
+    }
 }
 
 static void ble_comm_task(void *arg) {

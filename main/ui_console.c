@@ -3217,6 +3217,12 @@ static void render_screen(void) {
 
 static void remote_sync_timer_cb(lv_timer_t *t) {
     (void)t;
+    static uint8_t last_online;
+    uint8_t online = console_model_get_online_count();
+    if (online != last_online) {
+        last_online = online;
+        s_remote_dirty = true;
+    }
     if (amaran_mesh_update_names()) {
         console_model_sync_amaran_cfg();
         s_remote_dirty = true;
