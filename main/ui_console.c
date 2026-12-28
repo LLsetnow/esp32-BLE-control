@@ -301,6 +301,8 @@ static int s_flash_burst_step = 0;
 static lv_obj_t *s_card_bars[FIXTURE_COUNT] = {0};
 static lv_obj_t *s_card_metas[FIXTURE_COUNT] = {0};
 
+static lv_obj_t *s_flash_main = NULL;
+static lv_obj_t *s_flash_sub = NULL;
 static lv_obj_t *s_val_int = NULL;
 static lv_obj_t *s_fill_int = NULL;
 static lv_obj_t *s_val_cct = NULL;
@@ -396,6 +398,7 @@ static void clear_page_refs(void) {
     s_model_picker = NULL;
     memset(s_card_bars, 0, sizeof(s_card_bars));
     memset(s_card_metas, 0, sizeof(s_card_metas));
+    s_flash_main = s_flash_sub = NULL;
     s_val_int = s_fill_int = NULL;
     s_val_cct = s_thumb_cct = NULL;
     s_val_gm = s_thumb_gm = NULL;
@@ -504,12 +507,13 @@ static void update_screen_dimmer(void) {
 // ============================================================================
 static void sync_card_preview(const fixture_t *f) {
     if (!f || f->id >= FIXTURE_COUNT) return;
+    bool online = console_model_fixture_list().online_mask & (1u << f->id);
     if (s_card_bars[f->id]) {
-        lv_obj_set_style_bg_color(s_card_bars[f->id], lv_color_hex(fixture_get_color24(f, false)), 0);
+        lv_obj_set_style_bg_color(s_card_bars[f->id], online ? lv_color_hex(fixture_get_color24(f, false)) : COL_BORDER, 0);
     }
     if (s_card_metas[f->id]) {
         char buf[48];
-        fixture_get_summary(f, buf, sizeof(buf));
+        fixture_get_summary(f, online, buf, sizeof(buf));
         lv_label_set_text(s_card_metas[f->id], buf);
     }
 }
@@ -541,8 +545,9 @@ static void update_header_ui(void) {
 
     if (s_ble_dot && s_ble_lbl) {
         bool mesh_ok = amaran_mesh_is_ready();
-        uint8_t online = console_model_get_online_count();
-        uint8_t paired = console_model_get_paired_count();
+        fixture_list_t list = console_model_fixture_list();
+        uint8_t online = list.online_count;
+        uint8_t paired = list.count;
         char ble_txt[24];
         if (!mesh_ok) {
             snprintf(ble_txt, sizeof(ble_txt), "BLE 初始化");
@@ -641,6 +646,13 @@ static int slider_value(lv_event_t *e, int current, int min, int max,
     return min + (int)lroundf(ratio * (max - min) / drag_step) * drag_step;
 }
 
+static void bind_step_button(lv_obj_t *btn, lv_event_cb_t cb, int direction) {
+    void *data = (void *)(intptr_t)direction;
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_PRESSED, data);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_LONG_PRESSED, data);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_LONG_PRESSED_REPEAT, data);
+}
+
 static void on_step_button(lv_event_t *e) {
     lv_obj_t *btn = lv_event_get_target(e);
     lv_obj_t *track = lv_obj_get_user_data(btn);
@@ -661,8 +673,7 @@ static void create_step_button(lv_obj_t *row, lv_obj_t *track, int direction, in
     lv_obj_set_style_border_color(btn, COL_AMBER, LV_STATE_PRESSED);
     lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_user_data(btn, track);
-    lv_obj_add_event_cb(btn, on_step_button, LV_EVENT_PRESSED, (void *)(intptr_t)direction);
-    lv_obj_add_event_cb(btn, on_step_button, LV_EVENT_LONG_PRESSED_REPEAT, (void *)(intptr_t)direction);
+    bind_step_button(btn, on_step_button, direction);
     // The bundled font has no usable U+2212 glyph. Draw matching marks.
     for (int i = 0; i < (direction < 0 ? 1 : 2); ++i) {
         lv_obj_t *stroke = lv_obj_create(btn);
@@ -987,7 +998,23 @@ static void on_flash_group_click(lv_event_t *e) {
     render_control_page();
 }
 
-static void on_flash_step_click(lv_event_t *e) {
+static void sync_flash_readout(const fixture_t *f) {
+    if (f->flash_mode == FLASH_MODE_M) {
+        const ad200_step_t *p = &k_ad200_steps[f->power_idx];
+        lv_label_set_text(s_flash_main, p->main_str);
+        lv_label_set_text(s_flash_sub, p->sub_str[0] ? p->sub_str : UI_FLASH_WHOLE);
+    } else if (f->flash_mode == FLASH_MODE_TTL) {
+        char ev[24];
+        snprintf(ev, sizeof(ev), "%+.1f", f->ttl_ev_tenths / 10.0f);
+        lv_label_set_text(s_flash_main, ev);
+        lv_label_set_text(s_flash_sub, UI_FLASH_EV);
+    } else {
+        lv_label_set_text_fmt(s_flash_main, "%u Hz", f->multi_hz);
+        lv_label_set_text_fmt(s_flash_sub, UI_FLASH_TIMES, f->multi_times);
+    }
+}
+
+static void on_flash_step(lv_event_t *e) {
     int delta = (int)(intptr_t)lv_event_get_user_data(e);
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
     char act[36];
@@ -995,6 +1022,7 @@ static void on_flash_step_click(lv_event_t *e) {
         int next = (int)f->power_idx + delta;
         if (next < 0) next = 0;
         if (next >= AD200_STEP_COUNT) next = AD200_STEP_COUNT - 1;
+        if (next == f->power_idx) return;
         f->power_idx = (uint8_t)next;
         snprintf(act, sizeof(act), "功率步进 -> %s%s",
                  k_ad200_steps[f->power_idx].main_str, k_ad200_steps[f->power_idx].sub_str);
@@ -1002,17 +1030,20 @@ static void on_flash_step_click(lv_event_t *e) {
         int next = (int)f->ttl_ev_tenths + delta * 3;
         if (next < -30) next = -30;
         if (next > 30) next = 30;
+        if (next == f->ttl_ev_tenths) return;
         f->ttl_ev_tenths = (int8_t)next;
         snprintf(act, sizeof(act), "TTL 补偿 -> %+.1f EV", f->ttl_ev_tenths / 10.0f);
     } else {
         int next = (int)f->multi_hz + delta;
         if (next < 1) next = 1;
         if (next > 20) next = 20;
+        if (next == f->multi_hz) return;
         f->multi_hz = (uint8_t)next;
         snprintf(act, sizeof(act), "频闪频率 -> %u Hz", f->multi_hz);
     }
     ble_mock_emit_fixture(f, act, -1);
-    render_control_page();
+    sync_flash_readout(f);
+    sync_card_preview(f);
 }
 
 static void on_model_pwr_click(lv_event_t *e) {
@@ -1249,11 +1280,13 @@ static void render_control_page(void) {
     lv_obj_set_style_pad_row(list, 7, 0);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
 
-    for (int i = 0; i < FIXTURE_COUNT; i++) {
+    fixture_list_t fixtures = console_model_fixture_list();
+    for (int row = 0; row < fixtures.count; ++row) {
+        int i = fixtures.slots[row];
         fixture_t *f = &g_console.fixtures[i];
-        if (!f->paired) continue;
+        bool online = row < fixtures.online_count;
         bool is_sel = (f->id == sel->id);
-        bool pwr_on = f->on && !g_console.blackout;
+        bool pwr_on = online && f->on && !g_console.blackout;
 
         lv_obj_t *card = lv_obj_create(list);
         style_clean_box(card);
@@ -1272,30 +1305,31 @@ static void render_control_page(void) {
         lv_obj_set_pos(bar, 3, 7);
         lv_obj_set_size(bar, 5, 62);
         lv_obj_set_style_radius(bar, 3, 0);
-        lv_obj_set_style_bg_color(bar, lv_color_hex(fixture_get_color24(f, false)), 0);
+        lv_obj_set_style_bg_color(bar, online ? lv_color_hex(fixture_get_color24(f, false)) : COL_BORDER, 0);
         lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
         lv_obj_clear_flag(bar, LV_OBJ_FLAG_CLICKABLE);
         s_card_bars[i] = bar;
 
         lv_obj_t *lbl_name = create_fixture_name_label(card, f, 151, &ui_font_14);
         lv_obj_set_pos(lbl_name, 13, 12);
+        if (!online) lv_obj_set_style_text_color(lbl_name, COL_TEXT_DIM, 0);
 
         lv_obj_t *identity = lv_label_create(card);
         lv_label_set_text_fmt(identity, "%s · %s · %s", fixture_kind_label(f), f->proto_label, f->addr);
         lv_obj_set_style_text_font(identity, &ui_font_12, 0);
-        lv_obj_set_style_text_color(identity, COL_TEXT_MUTED, 0);
+        lv_obj_set_style_text_color(identity, online ? COL_TEXT_MUTED : COL_TEXT_DIM, 0);
         lv_obj_set_pos(identity, 13, 58);
 
         // Meta summary
         char summary[48];
-        fixture_get_summary(f, summary, sizeof(summary));
+        fixture_get_summary(f, online, summary, sizeof(summary));
         lv_obj_t *lbl_meta = lv_label_create(card);
         lv_label_set_text(lbl_meta, summary);
         lv_label_set_long_mode(lbl_meta, LV_LABEL_LONG_DOT);
         lv_obj_set_pos(lbl_meta, 13, 33);
         lv_obj_set_width(lbl_meta, 156);
         lv_obj_set_style_text_font(lbl_meta, &ui_font_12, 0);
-        lv_obj_set_style_text_color(lbl_meta, COL_TEXT_MUTED, 0);
+        lv_obj_set_style_text_color(lbl_meta, online ? COL_TEXT_MUTED : COL_TEXT_DIM, 0);
         s_card_metas[i] = lbl_meta;
 
         // Right 40x40 power toggle button
@@ -1447,7 +1481,7 @@ static void render_control_page(void) {
         lv_obj_set_style_border_width(b_minus, 1, 0);
         lv_obj_set_style_border_color(b_minus, lv_color_hex(0x374151), 0);
         lv_obj_add_flag(b_minus, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(b_minus, on_flash_step_click, LV_EVENT_CLICKED, (void *)(intptr_t)(-1));
+        bind_step_button(b_minus, on_flash_step, -1);
 
         lv_obj_t *lm = lv_label_create(b_minus);
         lv_label_set_text(lm, "-");
@@ -1456,22 +1490,6 @@ static void render_control_page(void) {
         lv_obj_center(lm);
 
         // Center Readout
-        char main_txt[24], sub_txt[32], hint_txt[64];
-        if (sel->flash_mode == FLASH_MODE_M) {
-            const ad200_step_t *p = &k_ad200_steps[sel->power_idx];
-            snprintf(main_txt, sizeof(main_txt), "%s", p->main_str);
-            snprintf(sub_txt, sizeof(sub_txt), "%s", p->sub_str[0] ? p->sub_str : "整档");
-            snprintf(hint_txt, sizeof(hint_txt), "手动功率 (1/256 ~ 1/1 · 1/3 档步进)");
-        } else if (sel->flash_mode == FLASH_MODE_TTL) {
-            snprintf(main_txt, sizeof(main_txt), "%+.1f", sel->ttl_ev_tenths / 10.0f);
-            snprintf(sub_txt, sizeof(sub_txt), "EV 曝光补偿");
-            snprintf(hint_txt, sizeof(hint_txt), "TTL 自动测光补偿 (-3.0 ~ +3.0 EV)");
-        } else {
-            snprintf(main_txt, sizeof(main_txt), "%u Hz", sel->multi_hz);
-            snprintf(sub_txt, sizeof(sub_txt), "%u 次频闪", sel->multi_times);
-            snprintf(hint_txt, sizeof(hint_txt), "Multi 频闪模式 (点击 +/- 调节频率)");
-        }
-
         lv_obj_t *ro = lv_obj_create(pbox);
         style_clean_box(ro);
         lv_obj_set_size(ro, 280, 150);
@@ -1479,16 +1497,16 @@ static void render_control_page(void) {
         lv_obj_set_flex_align(ro, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_row(ro, 6, 0);
 
-        lv_obj_t *l_main = lv_label_create(ro);
-        lv_label_set_text(l_main, main_txt);
-        lv_obj_set_style_text_font(l_main, &ui_font_48, 0);
-        lv_obj_set_style_text_color(l_main, COL_TEXT_MAIN, 0);
+        s_flash_main = lv_label_create(ro);
+        lv_obj_set_style_text_font(s_flash_main, &ui_font_48, 0);
+        lv_obj_set_style_text_color(s_flash_main, COL_TEXT_MAIN, 0);
+        s_flash_sub = lv_label_create(ro);
+        lv_obj_set_style_text_font(s_flash_sub, &ui_font_20, 0);
+        lv_obj_set_style_text_color(s_flash_sub, COL_AMBER, 0);
+        sync_flash_readout(sel);
 
-        lv_obj_t *l_sub = lv_label_create(ro);
-        lv_label_set_text(l_sub, sub_txt);
-        lv_obj_set_style_text_font(l_sub, &ui_font_20, 0);
-        lv_obj_set_style_text_color(l_sub, COL_AMBER, 0);
-
+        const char *hint_txt = sel->flash_mode == FLASH_MODE_M ? UI_FLASH_HINT_M :
+                               sel->flash_mode == FLASH_MODE_TTL ? UI_FLASH_HINT_TTL : UI_FLASH_HINT_MULTI;
         lv_obj_t *l_hint = lv_label_create(ro);
         lv_label_set_text(l_hint, hint_txt);
         lv_obj_set_style_text_font(l_hint, &ui_font_12, 0);
@@ -1504,7 +1522,7 @@ static void render_control_page(void) {
         lv_obj_set_style_border_width(b_plus, 1, 0);
         lv_obj_set_style_border_color(b_plus, lv_color_hex(0x374151), 0);
         lv_obj_add_flag(b_plus, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(b_plus, on_flash_step_click, LV_EVENT_CLICKED, (void *)(intptr_t)(+1));
+        bind_step_button(b_plus, on_flash_step, +1);
 
         lv_obj_t *lp = lv_label_create(b_plus);
         lv_label_set_text(lp, "+");
@@ -1601,7 +1619,8 @@ static void render_control_page(void) {
 
     // --- Constant Light Header: CCT / (HSI) / FX + Big Power Button ---
     bool supports_color = (sel->type == FIXTURE_TYPE_RGB_CCT);
-    bool pwr_on = sel->on && !g_console.blackout;
+    bool sel_online = fixtures.online_mask & (1u << sel->id);
+    bool pwr_on = sel_online && sel->on && !g_console.blackout;
 
     lv_obj_t *mg = lv_obj_create(phdr);
     style_clean_box(mg);
@@ -1649,7 +1668,7 @@ static void render_control_page(void) {
     lv_obj_add_event_cb(bpwr, on_fixture_pwr_click, LV_EVENT_CLICKED, (void *)(uintptr_t)sel->id);
 
     lv_obj_t *bpwr_l = lv_label_create(bpwr);
-    lv_label_set_text(bpwr_l, pwr_on ? "● 输出开启" : "● 输出关闭");
+    lv_label_set_text(bpwr_l, !sel_online ? UI_OUTPUT_OFFLINE : pwr_on ? "● 输出开启" : "● 输出关闭");
     lv_obj_set_style_text_font(bpwr_l, &ui_font_14, 0);
     lv_obj_set_style_text_color(bpwr_l, pwr_on ? COL_GREEN : COL_TEXT_MUTED, 0);
     lv_obj_center(bpwr_l);
@@ -2102,7 +2121,8 @@ static void render_mixer_page(void) {
 
     bool scaled = (g_console.master_dimmer < 100);
 
-    // Paired channel strips: x = 10 + col * 127
+    // Keep the physical fader order fixed when a light goes offline.
+    uint32_t online_mask = console_model_fixture_list().online_mask;
     int col = 0;
     for (int i = 0; i < FIXTURE_COUNT; i++) {
         fixture_t *f = &g_console.fixtures[i];
@@ -2110,8 +2130,9 @@ static void render_mixer_page(void) {
         bool is_flash = (f->type == FIXTURE_TYPE_FLASH);
         float ratio = is_flash ? ((float)f->power_idx / (float)(AD200_STEP_COUNT - 1)) : ((float)f->intensity / 100.0f);
         uint8_t eff = is_flash ? 0 : fixture_get_effective_intensity(f);
-        lv_color_t dot_col = lv_color_hex(fixture_get_color24(f, false));
-        bool pwr_on = f->on && !g_console.blackout;
+        bool online = online_mask & (1u << i);
+        lv_color_t dot_col = online ? lv_color_hex(fixture_get_color24(f, false)) : COL_BORDER;
+        bool pwr_on = online && f->on && !g_console.blackout;
 
         lv_obj_t *strip = lv_obj_create(s_content);
         style_clean_box(strip);
@@ -2138,6 +2159,7 @@ static void render_mixer_page(void) {
 
         lv_obj_t *nl = create_fixture_name_label(top, f, 106, &ui_font_12);
         lv_obj_set_style_text_align(nl, LV_TEXT_ALIGN_CENTER, 0);
+        if (!online) lv_obj_set_style_text_color(nl, COL_TEXT_DIM, 0);
 
         lv_obj_t *nrow = lv_obj_create(top);
         style_clean_box(nrow);
@@ -2235,7 +2257,7 @@ static void render_mixer_page(void) {
         lv_obj_add_event_cb(btn, on_mixer_pwr_click, LV_EVENT_CLICKED, (void *)(uintptr_t)f->id);
 
         lv_obj_t *bl = lv_label_create(btn);
-        lv_label_set_text(bl, pwr_on ? "ON" : "MUTE");
+        lv_label_set_text(bl, !online ? UI_OFFLINE : pwr_on ? "ON" : "MUTE");
         lv_obj_set_style_text_font(bl, &ui_font_14, 0);
         lv_obj_set_style_text_color(bl, pwr_on ? COL_GREEN : COL_TEXT_DIM, 0);
         lv_obj_center(bl);
@@ -3049,8 +3071,9 @@ static void render_settings_page(void) {
 
     bool mesh_ready = amaran_mesh_is_ready();
     bool local_prov = amaran_mesh_get_cfg()->local_prov;
-    uint8_t online_cnt = console_model_get_online_count();
-    uint8_t paired_cnt = console_model_get_paired_count();
+    fixture_list_t fixtures = console_model_fixture_list();
+    uint8_t online_cnt = fixtures.online_count;
+    uint8_t paired_cnt = fixtures.count;
     char rt1_buf[44];
     if (paired_cnt == 0) {
         snprintf(rt1_buf, sizeof(rt1_buf), "BLE 节点列表 (0)");
@@ -3093,10 +3116,10 @@ static void render_settings_page(void) {
         lv_obj_set_style_text_font(et2, &ui_font_12, 0);
         lv_obj_set_style_text_color(et2, COL_TEXT_DIM, 0);
     } else {
-        int row_idx = 0;
-        for (int i = 0; i < FIXTURE_COUNT; i++) {
+        for (int row_idx = 0; row_idx < paired_cnt; ++row_idx) {
+            int i = fixtures.slots[row_idx];
             const fixture_t *f = &g_console.fixtures[i];
-            if (!f->paired) continue;
+            bool online = row_idx < online_cnt;
 
             lv_obj_t *row = lv_obj_create(rc);
             style_clean_box(row);
@@ -3109,10 +3132,10 @@ static void render_settings_page(void) {
             lv_obj_set_style_border_color(row, COL_BORDER, 0);
             lv_obj_set_style_pad_hor(row, 12, 0);
             lv_obj_set_style_pad_ver(row, 6, 0);
-            row_idx++;
 
             lv_obj_t *rn = create_fixture_name_label(row, f, 180, &ui_font_14);
             lv_obj_set_pos(rn, 0, 0);
+            if (!online) lv_obj_set_style_text_color(rn, COL_TEXT_DIM, 0);
 
             char rinfo[64];
             snprintf(rinfo, sizeof(rinfo), "%s · %s (%s)", fixture_kind_label(f), f->proto_label, f->addr);
@@ -3120,14 +3143,13 @@ static void render_settings_page(void) {
             lv_label_set_text(ri, rinfo);
             lv_obj_set_pos(ri, 0, 21);
             lv_obj_set_style_text_font(ri, &ui_font_12, 0);
-            lv_obj_set_style_text_color(ri, COL_TEXT_MUTED, 0);
+            lv_obj_set_style_text_color(ri, online ? COL_TEXT_MUTED : COL_TEXT_DIM, 0);
 
-            const char *st_txt = "待响应";
-            lv_color_t st_col = COL_AMBER;
+            bool active = online && f->on && !g_console.blackout;
+            const char *st_txt = !online ? UI_OFFLINE : active ? UI_ONLINE : UI_POWER_OFF;
+            lv_color_t st_col = !online ? COL_TEXT_DIM : active ? COL_GREEN : COL_TEXT_MUTED;
             char rssi_buf[20] = "-- dBm";
-            if (f->connected && f->last_seen_ms > 0) {
-                st_txt = "在线";
-                st_col = COL_GREEN;
+            if (online) {
                 snprintf(rssi_buf, sizeof(rssi_buf), "%d dBm", f->rssi);
             }
 
@@ -3217,8 +3239,8 @@ static void render_screen(void) {
 
 static void remote_sync_timer_cb(lv_timer_t *t) {
     (void)t;
-    static uint8_t last_online;
-    uint8_t online = console_model_get_online_count();
+    static uint32_t last_online;
+    uint32_t online = console_model_fixture_list().online_mask;
     if (online != last_online) {
         last_online = online;
         s_remote_dirty = true;

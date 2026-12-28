@@ -161,8 +161,9 @@ static void lvgl_ui_task(void *arg) {
     lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_display(s_indev, s_disp);
     lv_indev_set_read_cb(s_indev, lvgl_touch_read_cb);
-    // Keep long-press timing snappy (our scene cards also run custom 1.2s progress timer)
-    lv_indev_set_long_press_time(s_indev, 1200);
+    // Step buttons repeat after a short hold. Scene saving has its own 1.2 s timer.
+    lv_indev_set_long_press_time(s_indev, 350);
+    lv_indev_set_long_press_repeat_time(s_indev, 90);
 
     if (display_lvgl_lock(2000)) {
         if (s_ui_init_cb) {

@@ -1,4 +1,5 @@
 #include "fixture_model.h"
+#include "ui_text.h"
 #include "amaran_mesh.h"
 
 #include <stdio.h>
@@ -322,14 +323,18 @@ uint32_t snapshot_get_color24(const fixture_t *base, const fixture_snapshot_t *s
     return cct_to_rgb24(amaran_limit_cct(amaran_profile(base->model), snap->cct ? snap->cct : 5600));
 }
 
-void fixture_get_summary(const fixture_t *f, char *buf, size_t buf_len) {
+void fixture_get_summary(const fixture_t *f, bool online, char *buf, size_t buf_len) {
     if (!f || !buf || buf_len == 0) return;
+    if (!online) {
+        snprintf(buf, buf_len, UI_OFFLINE);
+        return;
+    }
     if (g_console.blackout) {
         snprintf(buf, buf_len, "BLACKOUT");
         return;
     }
     if (!f->on) {
-        snprintf(buf, buf_len, "已关闭");
+        snprintf(buf, buf_len, UI_POWER_OFF);
         return;
     }
     if (f->type == FIXTURE_TYPE_FLASH) {
@@ -358,12 +363,12 @@ void fixture_get_summary(const fixture_t *f, char *buf, size_t buf_len) {
     }
 
     if (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL) {
-        snprintf(buf, buf_len, "%s · H%u°", int_str, f->hue);
+        snprintf(buf, buf_len, UI_LIVE_HUE, int_str, f->hue);
     } else if (f->mode == LIGHT_MODE_FX) {
         const char *fx_name = (f->fx < FX_COUNT) ? k_fx_list[f->fx].name : "特效";
-        snprintf(buf, buf_len, "%s · %s", int_str, fx_name);
+        snprintf(buf, buf_len, UI_LIVE_FX, int_str, fx_name);
     } else {
-        snprintf(buf, buf_len, "%s · %uK", int_str, f->cct);
+        snprintf(buf, buf_len, UI_LIVE_CCT, int_str, f->cct);
     }
 }
 
@@ -436,6 +441,11 @@ void console_model_sync_amaran_cfg(void) {
     for (int i = 0; i < AMARAN_SLOT_COUNT && i < FIXTURE_COUNT; i++) {
         fixture_t *f = &g_console.fixtures[i];
         bool is_paired = cfg->slot_paired[i] && (cfg->slot_addr[i] >= 0x0002);
+        if (!is_paired || f->mesh_addr != cfg->slot_addr[i]) {
+            f->connected = false;
+            f->last_seen_ms = 0;
+            f->rssi = 0;
+        }
         f->paired = is_paired;
         f->model = amaran_mesh_model(i);
         if (is_paired) {
@@ -462,9 +472,6 @@ void console_model_sync_amaran_cfg(void) {
         } else {
             f->mesh_addr = 0;
             strcpy(f->addr, "--");
-            f->connected = false;
-            f->last_seen_ms = 0;
-            f->rssi = 0;
         }
     }
     if (first_paired >= 0 && !g_console.fixtures[g_console.selected_fixture_id].paired) {
@@ -492,19 +499,6 @@ uint8_t console_model_get_paired_count(void) {
     return cnt;
 }
 
-uint8_t console_model_get_online_count(void) {
-    int64_t now = esp_timer_get_time() / 1000;
-    uint8_t cnt = 0;
-    for (int i = 0; i < FIXTURE_COUNT; i++) {
-        const fixture_t *f = &g_console.fixtures[i];
-        if (!f->paired) continue;
-        if (f->proto == PROTO_AMARAN_MESH) {
-            if (f->connected && f->last_seen_ms > 0 && (now - f->last_seen_ms) < 45000) {
-                cnt++;
-            }
-        } else if (f->connected) {
-            cnt++;
-        }
-    }
-    return cnt;
+fixture_list_t console_model_fixture_list(void) {
+    return fixture_list_at(g_console.fixtures, esp_timer_get_time() / 1000);
 }

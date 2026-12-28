@@ -103,6 +103,39 @@ typedef struct {
     int64_t last_seen_ms;
 } fixture_t;
 
+#define MESH_OFFLINE_MS 45000
+
+static inline bool fixture_is_online_at(const fixture_t *f, int64_t now_ms) {
+    return f->paired && f->connected &&
+           (f->proto != PROTO_AMARAN_MESH ||
+            (f->last_seen_ms > 0 && now_ms - f->last_seen_ms < MESH_OFFLINE_MS));
+}
+
+// Only sort visual rows. The fixture array is indexed by Mesh slots and scene snapshots.
+typedef struct {
+    uint8_t slots[FIXTURE_COUNT];
+    uint8_t count;
+    uint8_t online_count;
+    uint32_t online_mask;
+} fixture_list_t;
+
+static inline fixture_list_t fixture_list_at(const fixture_t *fixtures, int64_t now_ms) {
+    fixture_list_t list = {0};
+    for (int i = 0; i < FIXTURE_COUNT; ++i) {
+        if (fixture_is_online_at(&fixtures[i], now_ms)) {
+            list.online_mask |= 1u << i;
+            list.slots[list.count++] = i;
+        }
+    }
+    list.online_count = list.count;
+    for (int i = 0; i < FIXTURE_COUNT; ++i) {
+        if (fixtures[i].paired && !(list.online_mask & (1u << i))) {
+            list.slots[list.count++] = i;
+        }
+    }
+    return list;
+}
+
 typedef struct {
     bool on;
     light_mode_t mode;
@@ -164,11 +197,11 @@ uint32_t hsl_to_rgb24(uint16_t h_deg, uint8_t s_pct, uint8_t l_pct);
 uint32_t hsv_to_rgb24(uint16_t h_deg, uint8_t s_pct, uint8_t v_pct);
 uint32_t fixture_get_color24(const fixture_t *f, bool ignore_blackout);
 uint32_t snapshot_get_color24(const fixture_t *base, const fixture_snapshot_t *snap);
-void fixture_get_summary(const fixture_t *f, char *buf, size_t buf_len);
+void fixture_get_summary(const fixture_t *f, bool online, char *buf, size_t buf_len);
 
 void scene_apply(uint8_t scene_id);
 void scene_save_current(uint8_t scene_id);
 void console_model_sync_amaran_cfg(void);
 int console_model_find_by_mesh_addr(uint16_t mesh_addr);
-uint8_t console_model_get_online_count(void);
+fixture_list_t console_model_fixture_list(void);
 uint8_t console_model_get_paired_count(void);
