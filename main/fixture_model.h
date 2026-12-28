@@ -23,6 +23,8 @@ typedef enum {
     PROTO_BLE_GATT,
     PROTO_GODOX_24G,
     PROTO_GODOX_MESH,
+    PROTO_NANLITE_MESH,
+    PROTO_NANLITE_UART,
 } fixture_proto_t;
 
 typedef enum {
@@ -81,6 +83,8 @@ typedef struct {
     uint16_t live_min_k;
     uint16_t live_max_k;
     uint8_t godox_kind;
+    uint8_t nanlite_mac[6];
+    uint8_t nanlite_model;
     enum { GD_POWER_UNKNOWN, GD_POWER_LAST, GD_POWER_LOCAL } power_source;
 
     bool on;
@@ -109,7 +113,12 @@ typedef struct {
 } fixture_t;
 
 static inline bool fixture_uses_mesh(const fixture_t *f) {
-    return f->proto == PROTO_AMARAN_MESH || f->proto == PROTO_GODOX_MESH;
+    return f->proto == PROTO_AMARAN_MESH || f->proto == PROTO_GODOX_MESH ||
+           f->proto == PROTO_NANLITE_MESH;
+}
+
+static inline bool fixture_uses_nanlite(const fixture_t *f) {
+    return f->proto == PROTO_NANLITE_MESH || f->proto == PROTO_NANLITE_UART;
 }
 
 const amaran_profile_t *fixture_profile(const fixture_t *f);
@@ -118,7 +127,7 @@ const amaran_profile_t *fixture_profile(const fixture_t *f);
 
 static inline bool fixture_is_online_at(const fixture_t *f, int64_t now_ms) {
     return f->paired && f->connected &&
-           (!fixture_uses_mesh(f) ||
+           ((!fixture_uses_mesh(f) && f->proto != PROTO_NANLITE_UART) ||
             (f->last_seen_ms > 0 && now_ms - f->last_seen_ms < MESH_OFFLINE_MS));
 }
 

@@ -30,3 +30,5 @@ void ble_mock_emit_flash_test(const fixture_t *f);
 void ble_mock_emit_reconnect(bool finished);
 void ble_mock_emit_sys(const char *msg);
 void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_status_t *st);
+void ble_driver_on_nanlite_uart_status(uint8_t slot, bool connected,
+                                       const amaran_status_t *st, uint8_t param);

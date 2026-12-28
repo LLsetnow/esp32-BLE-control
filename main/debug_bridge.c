@@ -1,5 +1,8 @@
 #include "debug_bridge.h"
 #include "amaran_mesh.h"
+#include "nanlite_gatt.h"
+#include <ctype.h>
+#include <strings.h>
 #include "board_config.h"
 #include "display_lvgl.h"
 #include "fixture_model.h"
@@ -130,6 +133,15 @@ static void handle_snap(void) {
     xSemaphoreGive(s_tx_mutex);
 }
 
+static const char *slot_transport(uint8_t slot) {
+    if (slot >= AMARAN_SLOT_COUNT || !amaran_mesh_get_cfg()->slot_paired[slot]) return "none";
+    switch (amaran_mesh_nanlite_transport(slot)) {
+    case NANLITE_TRANSPORT_UART: return "nanlite-uart";
+    case NANLITE_TRANSPORT_MESH: return amaran_mesh_nanlite_full_state(slot) ? "nanlite-mesh-full" : "nanlite-mesh";
+    default: return godox_saved(amaran_mesh_get_cfg()->slot_kind[slot]) ? "godox" : "sidus";
+    }
+}
+
 static void handle_state(void) {
     const display_stats_t display = display_lvgl_get_stats();
     size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
@@ -142,7 +154,7 @@ static void handle_state(void) {
         "\"scene\":%d,\"vsync\":%lu,\"psram_kb\":%u,\"sram_kb\":%u,"
         "\"sel_on\":%d,\"gd_power_source\":%d,\"sel_mode\":%d,\"sel_int\":%u,\"sel_cct\":%u,\"sel_gm\":%d,"
         "\"sel_hue\":%u,\"sel_sat\":%u,\"sel_fx\":%u,\"sel_pwr_idx\":%u,"
-        "\"model\":\"%s\",\"manual\":%d,\"min_k\":%u,\"max_k\":%u}\n",
+        "\"model\":\"%s\",\"manual\":%d,\"min_k\":%u,\"max_k\":%u,\"transport\":\"%s\"}\n",
         (int)g_console.active_tab,
         g_console.selected_fixture_id,
         g_console.blackout ? 1 : 0,
@@ -163,8 +175,9 @@ static void handle_state(void) {
         sel->hue,
         sel->sat,
         sel->fx,
-        sel->power_idx, profile->name, amaran_mesh_model_override(sel->id) != AMARAN_UNKNOWN,
-        profile->min_k, profile->max_k
+        sel->power_idx, profile->name, fixture_uses_nanlite(sel) ? amaran_mesh_nanlite_manual(sel->id) :
+            amaran_mesh_model_override(sel->id) != AMARAN_UNKNOWN,
+        profile->min_k, profile->max_k, slot_transport(sel->id)
     );
 }
 
@@ -172,7 +185,8 @@ static bool parse_hex16(const char *hex, uint8_t out[16]) {
     if (!hex || strlen(hex) != 32) return false;
     for (int i = 0; i < 16; i++) {
         unsigned int byte = 0;
-        if (sscanf(hex + i * 2, "%2x", &byte) != 1) return false;
+        if (!isxdigit((unsigned char)hex[i * 2]) || !isxdigit((unsigned char)hex[i * 2 + 1]) ||
+            sscanf(hex + i * 2, "%2x", &byte) != 1) return false;
         out[i] = (uint8_t)byte;
     }
     return true;
@@ -211,10 +225,9 @@ static void handle_mesh_cmd(const char *arg) {
         for (int i = 0; i < AMARAN_SLOT_COUNT; ++i) {
             if (!cfg->slot_paired[i]) continue;
             const uint8_t *mac = cfg->slot_mac[i];
-            debug_reply("SLOT %d %02X:%02X:%02X:%02X:%02X:%02X addr=0x%04X model=%s name=%s\n",
+            debug_reply("SLOT %d %02X:%02X:%02X:%02X:%02X:%02X addr=0x%04X model=%s name=%s transport=%s\n",
                         i, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], cfg->slot_addr[i],
-                        godox_saved(cfg->slot_kind[i]) ? godox_saved(cfg->slot_kind[i])->profile.name :
-                        amaran_profile(amaran_mesh_model(i))->name, cfg->slot_name[i]);
+                        fixture_profile(&g_console.fixtures[i])->name, cfg->slot_name[i], slot_transport(i));
         }
         return;
     }
@@ -236,17 +249,18 @@ static void handle_mesh_cmd(const char *arg) {
         int n = amaran_mesh_get_scan_list(list, AMARAN_SCAN_MAX_DEVS);
         debug_reply("SCAN_COUNT %d\n", n);
         for (int i = 0; i < n; i++) {
-            static const char *brands[] = {"unknown", "amaran", "sidus", "godox", "conflict"};
+            static const char *brands[] = {"unknown", "amaran", "sidus", "godox", "nanlite", "conflict"};
             const fixture_identity_t *id = &list[i].identity;
             debug_reply("SCAN_DEV %d %02X:%02X:%02X:%02X:%02X:%02X rssi=%d bearer=%s name=%s brand=%s model=%s manual=%d radio=%04X pairable=%d proxy=%04X net=%s ver=%u-%u:%u restore=%d\n",
                         i,
                         list[i].addr[0], list[i].addr[1], list[i].addr[2],
                         list[i].addr[3], list[i].addr[4], list[i].addr[5],
                         list[i].rssi,
-                        list[i].bearer == 1 ? "PB-ADV" : list[i].bearer == 2 ? "PB-GATT" : "-",
+                        list[i].bearer == 1 ? "PB-ADV" : list[i].bearer == 2 ? "PB-GATT" :
+                        list[i].bearer == FIXTURE_BEARER_BLE_UART ? "BLE-UART" : "-",
                         list[i].name[0] ? list[i].name : "-", brands[id->brand],
                         id->profile && id->profile->name[0] ? id->profile->name : "-", id->manual, list[i].radio,
-                        fixture_can_pair(*id, list[i].bearer, list[i].uuid), list[i].proxy_addr,
+                        !list[i].paired && fixture_can_pair(*id, list[i].bearer, list[i].uuid), list[i].proxy_addr,
                         list[i].same_network ? "same" : list[i].other_network ? "other" : "-",
                         list[i].live_ver.valid ? list[i].live_ver.min_k : 0,
                         list[i].live_ver.valid ? list[i].live_ver.max_k : 0,
@@ -270,7 +284,7 @@ static void handle_mesh_cmd(const char *arg) {
         esp_err_t err;
         if (n == 1) {
             err = amaran_mesh_pair_auto(a);
-        } else if (n == 2) {
+        } else if (n == 2 && a >= 0 && a < AMARAN_SLOT_COUNT) {
             err = amaran_mesh_pair_start((uint8_t)a, b);
         } else {
             debug_reply("ERR:MESH_PAIR_USAGE: MESH PAIR <scan_idx>\n");
@@ -331,12 +345,87 @@ static void handle_mesh_cmd(const char *arg) {
         return;
     }
 
+    if (strncmp(arg, "NANLITE MODEL ", 14) == 0) {
+        int slot = -1;
+        char name[32] = {0};
+        if (sscanf(arg + 14, "%d %31[^\n]", &slot, name) != 2 || slot < 0 || slot >= AMARAN_SLOT_COUNT) {
+            debug_reply("ERR:NANLITE_MODEL_USAGE\n");
+            return;
+        }
+        const nanlite_model_t *m = !strcasecmp(name, "generic") ? nanlite_model_by_id(0) : nanlite_identify(name);
+        if (!m || amaran_mesh_set_nanlite_model(slot, m->id) != ESP_OK) {
+            debug_reply("ERR:BAD_NANLITE_MODEL\n");
+            return;
+        }
+        console_model_sync_amaran_cfg();
+        ui_console_notify_remote_state();
+        debug_reply("OK:NANLITE_MODEL slot=%d model=%u\n", slot, (unsigned)m->id);
+        return;
+    }
+
+    if (strncmp(arg, "NANLITE ", 8) == 0) {
+        // Usage: MESH NANLITE <slot> <uart|mesh> <addr_or_mac> [model_name]
+        int slot = -1;
+        char mode_str[12] = {0};
+        char target_str[24] = {0};
+        char name_str[32] = {0};
+        int n = sscanf(arg + 8, "%d %11s %23s %31[^\n]", &slot, mode_str, target_str, name_str);
+        if (n < 3 || slot < 0 || slot >= AMARAN_SLOT_COUNT) {
+            debug_reply("ERR:MESH_NANLITE_USAGE: MESH NANLITE <0..%d> <uart|mesh> <mac|addr> [model]\n", AMARAN_SLOT_COUNT - 1);
+            return;
+        }
+        nanlite_transport_t tr = (strcasecmp(mode_str, "uart") == 0) ? NANLITE_TRANSPORT_UART :
+                                 (strcasecmp(mode_str, "mesh") == 0) ? NANLITE_TRANSPORT_MESH : NANLITE_TRANSPORT_NONE;
+        if (tr == NANLITE_TRANSPORT_NONE) {
+            debug_reply("ERR:BAD_NANLITE_TRANSPORT\n");
+            return;
+        }
+        uint16_t uaddr = 0;
+        uint8_t mac[6] = {0};
+        if (tr == NANLITE_TRANSPORT_MESH) {
+            char *end;
+            unsigned long a = strtoul(target_str, &end, 0);
+            if (*end || a < 2 || a > 0x7FFF) {
+                debug_reply("ERR:BAD_MESH_ADDR\n");
+                return;
+            }
+            uaddr = (uint16_t)a;
+        } else {
+            unsigned m[6];
+            int used = 0;
+            if (strlen(target_str) != 17 || strspn(target_str, "0123456789abcdefABCDEF:") != 17 ||
+                sscanf(target_str, "%2x:%2x:%2x:%2x:%2x:%2x%n", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5], &used) != 6 || used != 17) {
+                debug_reply("ERR:BAD_MAC\n");
+                return;
+            }
+            for (int i = 0; i < 6; ++i) mac[i] = (uint8_t)m[i];
+        }
+        const nanlite_model_t *nm = (n >= 4) ? nanlite_identify(name_str) : NULL;
+        if (n >= 4 && !nm) {
+            debug_reply("ERR:BAD_NANLITE_MODEL\n");
+            return;
+        }
+        uint8_t mid = nm ? (uint8_t)nm->id : NANLITE_MODEL_UNKNOWN;
+        esp_err_t err = amaran_mesh_set_nanlite_slot((uint8_t)slot, tr, mid, uaddr, mac, 0, NULL);
+        if (err == ESP_OK) {
+            console_model_sync_amaran_cfg();
+            ui_console_notify_remote_state();
+            debug_reply("OK:MESH_NANLITE slot=%d tr=%s model=%u name=%s\n",
+                        slot, tr == NANLITE_TRANSPORT_UART ? "uart" : "mesh",
+                        mid, g_console.fixtures[slot].name);
+        } else {
+            debug_reply("ERR:MESH_NANLITE:%s\n", esp_err_to_name(err));
+        }
+        return;
+    }
+
     if (strncmp(arg, "POLL", 4) == 0) {
         if (!amaran_mesh_is_ready()) {
             debug_reply("ERR:MESH_NOT_PROVISIONED\n");
             return;
         }
         amaran_mesh_poll_all();
+        nanlite_gatt_poll_all();
         debug_reply("OK:MESH_POLL\n");
         return;
     }
@@ -353,7 +442,7 @@ static void handle_mesh_cmd(const char *arg) {
         return;
     }
 
-    debug_reply("ERR:MESH_UNKNOWN:%s\n", arg);
+    debug_reply("ERR:MESH_UNKNOWN\n");
 }
 
 static void process_command(const char *line) {
@@ -471,7 +560,7 @@ static void process_command(const char *line) {
         return;
     }
 
-    debug_reply("ERR:UNKNOWN_CMD:%s\n", line);
+    debug_reply("ERR:UNKNOWN_CMD\n");
 }
 
 static void debug_rx_task(void *arg) {

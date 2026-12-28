@@ -12,6 +12,7 @@
 
 - 艾蒙拉根据品牌、可识别的系列名称或本机保存的完整地址和型号显示。仅匹配 Sidus 广播特征时显示 Sidus Mesh。普通 Mesh 设备、品牌缺失或冲突的设备不会直接进入配对流程。
 - 神牛优先按广播厂商数据识别型号。控制板比对完整蓝牙地址，再读取厂商数据偏移 6 的小端型号编码。只有通用名称 `GD_LED` 且缺失编码时，按机身 MAC Code 核对设备，用「设置型号」选择，再点「配对」。不认识的编码不会默认套用 ML100Bi。
+- 南光 Nanlite / NANLUX 处于实验阶段。协议识别、配对条件和实机验证范围见下文。
 - 串口调试可用 `MESH SCAN ON`、`MESH SCAN LIST`、`MESH SCAN OFF` 查看品牌、型号、广播编码和配对条件，`MESH SLOTS` 查看本机已登记节点。不要公开含设备地址的日志。
 
 ### 删除后重新连接神牛灯具
@@ -26,7 +27,7 @@
 
 ## 神牛常亮灯
 
-[型号表和协议实现](main/godox.c) 包含 89 款灯的 91 个广播编码。控制台最多保存 10 台灯具，两个品牌共用名额（旧版 5 台灯位的 NVS 记录 `cfg_v5`、`models_v1`、`scenes_v1` 启动时自动无损迁移至 10 槽位格式）。神牛按节点单独发送 V2 指令，不订阅艾蒙拉群组。灯具必须处于可配网状态才能新配对。已有配对记录可沿用，无需重置。切换已有网络前请确认不再需要原控制器。
+[型号表和协议实现](main/godox.c) 包含 89 款灯的 91 个广播编码。控制台最多保存 10 台灯具，各品牌共用名额（旧版 5 台灯位的 NVS 记录 `cfg_v5`、`models_v1`、`scenes_v1` 启动时自动无损迁移至 10 槽位格式）。神牛按节点单独发送 V2 指令，不订阅艾蒙拉群组。灯具必须处于可配网状态才能新配对。已有配对记录可沿用，无需重置。切换已有网络前请确认不再需要原控制器。
 
 | 示例型号 | 色温 | 绿 / 洋红偏移 | HSI 和色轮 |
 | --- | --- | --- | --- |
@@ -70,6 +71,32 @@
 - 手动选择型号优先，单独保存在 NVS 的 `models_v2` 中（自动迁移旧版 `models_v1`）。色温可拖动粗调或加减键逐档 100 K 调整；定色温灯具自动隐藏色温滑块。
 - 串口 `STATE` 返回当前灯的 `model`、`manual`、`min_k`、`max_k`。空型号表示待确认，`manual=1` 表示手动指定。
 
+## 南光 Nanlite / NANLUX 实验性适配
+
+**尚未用南光实物验证。** [型号表](main/nanlite.c) 的 46 个候选配置用于名称匹配、亮度、色温和颜色控件限幅。选择型号不会强制切换蓝牙协议。通用配置只提供亮度和熄灯。熄灯使用亮度 0，恢复时使用控制台保存的亮度，无法据此判断物理电源状态。暂不提供南光 FX。
+
+| 机型或系列 | 公开资料与验证范围 |
+| --- | --- |
+| PavoTube II 6C | [UART 抓包](https://gist.github.com/vmedea/434694c11092261fcac401b7a4b9a741)和 [Mesh 协议记录](https://github.com/thebabush/nanparty/blob/main/PROTOCOL.md)均存在。两个实现都需要按具体固件验证。 |
+| FS-300B | [公开 Mesh 实现](https://github.com/nicholasmullikin/nanlite)给出单参数命令。需验证本控制台直接通过 Mesh 广播承载收发的兼容性。 |
+| PavoTube II 15C / 30C、6CP / 6XR、X 系列 | [第二代灯棒](https://nanliteus.com/blogs/learn/the-nanlite-pavotube-ii-15c-and-30c-all-the-updates-you-wanted-and-more)和[短灯棒](https://nanliteus.com/blogs/learn/whats-the-difference-between-the-pavotube-ii-6c-6cp-6xr)均按候选型号列出，逐台确认协议。 |
+| Evoke、FC、vela、PavoSlim、其他候选 | 仅提供控制配置。部分范围参考 [Evoke 150C](https://cdn-aliyun.nanlux.com/release/1768959941117-906101-1133883637016734-Evoke150C_DMXCharts_EN_V1.2_20260114.pdf#page=5)、[FC-500C](https://nanliteus.com/blogs/learn/color-unleashed-the-new-fc-500c-led-spotlight-fc-powercontroller)、[vela 300c](https://cdn-aliyun.nanlite.com/release/1795146896760-329747-1124121241512490-Nanlite_vela300c_UserManual_EN_V1.0_20260915.pdf#page=6)、[PavoSlim](https://nanliteus.com/blogs/learn/the-nanlite-family-expands-with-pavoslim-240c-240b-and-60cl)的公开产品资料。蓝牙命令和参数量程均待逐型号确认。 |
+| 首代 PavoTube 15C / 30C | [厂商说明](https://nanliteus.com/blogs/learn/pavotube-x-vs-pavotube-c-what-is-the-difference)确认没有内置蓝牙。固件排除这两个直连名称，未实现外置发射盒。 |
+
+### 发现与连接
+
+1. 在「添加蓝牙新灯」核对名称、MAC 和配对方式。普通 Mesh 广播、共享串口服务和 `0xFFF0` 单独出现都不足以确认品牌。设备只广播 NanGuang 或 `..NL` 等通用名称时，按机身型号选择配置。
+2. 检测到南光品牌和有效 PB-ADV / PB-GATT 待配网广播时使用 Mesh。配网后检查主元素的厂商模型 `0x1111:0x1111`，确认后才写入应用密钥并绑定。控制台使用自己的独立随机 AppKey，在本地索引 1 和灯端索引 0 绑定，不导入厂商 App 的密钥。仅支持标准配网、Mesh 广播承载及 `0xC1` 厂商命令。依赖专有 GATT Proxy 认证或固定密钥的固件可能无法控制。
+3. 南光 UART 服务 `0003cdd0` 或 `..NL` 前缀用于识别直连候选。保存后关闭扫描，控制台才开始连接，检查 `cdd1` 通知和 `cdd2` 写入特征并订阅。收到校验通过的参数回复后才显示在线。每 12 秒轮询，45 秒无回复则断开重试。10 个共享灯位中最多 3 个 UART 灯位。
+4. Mesh 先查询完整状态。有效的 21 或 24 字节报告启用千分制亮度、高字节饱和度和显式模式切换。单参数格式使用百分制亮度和低字节饱和度。此区分依据公开资料推断，实机可能不同。完整状态格式的 G/M 量程尚未确认，暂时隐藏。单参数读取不会改变当前选中的模式。
+5. 南光传输类型、型号和地址绑定单独存入 `nanlite_v1`，原有 `cfg_v6`、`models_v2` 和场景记录布局保持不变。启动后只查询，不自动恢复输出。未验证混合品牌并发、掉电恢复和真实射频时序。
+
+### 串口检查
+
+- `MESH SCAN LIST` 显示品牌、承载和可配对状态。`MESH PAIR <序号>` 使用列表中的实际承载。Mesh 配对会更改灯具的入网状态，只应在确认目标后进行。
+- `MESH SLOTS`、`STATE` 显示当前传输类型。`MESH POLL` 请求状态。`MESH NANLITE MODEL <灯位> <型号或 generic>` 修改已保存的控制配置。
+- `MESH NANLITE <空灯位> uart <公共 MAC> [型号]` 和 `MESH NANLITE <空灯位> mesh <单播地址> [型号]` 仅登记地址。后者需要灯具已经绑定本控制台网络和应用密钥。重复地址、已占用灯位和无效型号会被拒绝。日志中含地址，请先脱敏。
+
 ## 灯具状态
 
 控灯页、设置页和推子台将在线灯具（含已关闭的灯具）排在前面，组内保持原有顺序。推子台将下线灯具排在灯具通道的最右侧，总控位置固定。排序不改变场景和配对关系。
@@ -92,19 +119,11 @@
 | G/M | 1 档，150c 和 300c 显示为 0.1 |
 | 特效速度、闪光功率 | 1 档 |
 
-在项目根目录运行型号识别、微调边界、在线状态、排序和 Telink 编解码测试。
+在项目根目录运行主机测试。测试包含各品牌识别、协议向量、绑定记录、GATT 回调模拟、微调边界和在线排序。第二条命令需要编译器支持 AddressSanitizer 和 UndefinedBehaviorSanitizer。
 
 ```sh
-cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_fixture_identity.c main/fixture_identity.c main/godox.c main/amaran_profile.c -o /tmp/test_fixture_identity
-/tmp/test_fixture_identity
-cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_godox.c main/fixture_identity.c main/godox.c main/amaran_profile.c -o /tmp/test_godox
-/tmp/test_godox
-cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_amaran.c main/amaran_profile.c main/amaran_telink.c -o /tmp/test_amaran
-/tmp/test_amaran
-cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_slider_steps.c main/amaran_profile.c -o /tmp/test_slider_steps
-/tmp/test_slider_steps
-cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_fixture_status.c -o /tmp/test_fixture_status
-/tmp/test_fixture_status
+tests/run_host.sh
+CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" tests/run_host.sh
 ```
 
 ## 屏幕刷新与操作反馈

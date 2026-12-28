@@ -1,5 +1,7 @@
 #include "amaran_mesh.h"
 #include "godox.h"
+#include "nanlite.h"
+#include "nanlite_gatt.h"
 #include "ui_text.h"
 
 #include <string.h>
@@ -40,6 +42,7 @@ static const char *TAG = "AMARAN_MESH";
 #define DEFAULT_NODE_ADDR        0x0001
 #define NET_KEY_INDEX            0x0000
 #define APP_KEY_INDEX            0x0000
+#define NANLITE_APP_KEY_INDEX    0x0001
 #define GROUP_ALL_ADDR           0xC000
 #define SEQ_STORE_STEP           1024
 #define REFRESH_DEBOUNCE_US      (600 * 1000)
@@ -70,6 +73,39 @@ static const godox_model_t *godox_node(uint16_t addr) {
 
 #define GODOX_OP ESP_BLE_MESH_MODEL_OP_3(GODOX_REQUEST, GODOX_COMPANY_ID)
 #define GODOX_REPLY ESP_BLE_MESH_MODEL_OP_3(GODOX_RESPONSE, GODOX_COMPANY_ID)
+#define NANLITE_OP ESP_BLE_MESH_MODEL_OP_3(NANLITE_MESH_OPCODE, NANLITE_MESH_COMPANY_ID)
+
+// Separate NVS metadata for Nanlite / Nanlux slots (keeps cfg_v6 untouched for Amaran/Godox)
+#define NVS_KEY_NANLITE     "nanlite_v1"
+#define NVS_KEY_NL_APP "nl_app_v1"
+static nanlite_slot_meta_t s_nanlite[AMARAN_SLOT_COUNT];
+static uint8_t s_nl_app_key[16];
+static bool s_nl_key_valid, s_nl_bound;
+static bool s_nl_full_state[AMARAN_SLOT_COUNT];
+static uint8_t s_nl_query_index[AMARAN_SLOT_COUNT];
+
+bool amaran_mesh_nanlite_full_state(uint8_t slot) {
+    return slot < AMARAN_SLOT_COUNT && s_nl_full_state[slot];
+}
+
+static uint8_t s_nanlite_roll = 1;
+static bool s_nl_app_key_added = false;
+
+static int nanlite_mesh_slot(uint16_t addr) {
+    if (addr < 0x0002) return -1;
+    for (int i = 0; i < AMARAN_SLOT_COUNT; ++i) {
+        if (s_cfg.slot_paired[i] && s_cfg.slot_addr[i] == addr &&
+            s_nanlite[i].transport == NANLITE_TRANSPORT_MESH &&
+            s_nanlite[i].mesh_addr == addr) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static bool is_nanlite_slot(uint8_t slot) {
+    return amaran_mesh_nanlite_transport(slot) != NANLITE_TRANSPORT_NONE;
+}
 
 // Keep cfg_v6 and scene blobs compatible with older 5-slot NVS records via migration.
 // Bind each override to the paired node; local model confirmations stay independent of Mesh keys.
@@ -110,6 +146,10 @@ typedef struct {
     bool    same_network;
     bool    other_network;
     bool    ver_probed;
+    bool    nanlite_uart_svc;
+    bool    feasy_svc;
+    uint8_t addr_type;
+    uint8_t manual_nanlite;
     amaran_model_t uuid_model;
     uint16_t radio;
     uint16_t reported_addr;
@@ -145,6 +185,10 @@ static struct {
     uint8_t  detected_kind;
     amaran_model_t amaran_model;
     const godox_model_t *godox;
+    bool     nanlite_mesh;
+    uint8_t  nanlite_model;
+    bool     nanlite_manual;
+    uint8_t  addr_type;
     uint8_t  uuid[16];
     uint8_t  addr[6];
     char     ble_name[32];
@@ -193,6 +237,20 @@ static esp_ble_mesh_model_op_t s_vnd_ops[] = {
     ESP_BLE_MESH_MODEL_OP_END,
 };
 
+static const esp_ble_mesh_client_op_pair_t s_nanlite_op_pair[] = {
+    { NANLITE_OP, NANLITE_OP },
+};
+
+static esp_ble_mesh_client_t s_nanlite_cli = {
+    .op_pair_size = ARRAY_SIZE(s_nanlite_op_pair),
+    .op_pair      = s_nanlite_op_pair,
+};
+
+static esp_ble_mesh_model_op_t s_nanlite_ops[] = {
+    ESP_BLE_MESH_MODEL_OP(NANLITE_OP, NANLITE_MESH_FRAME_SIZE),
+    ESP_BLE_MESH_MODEL_OP_END,
+};
+
 static esp_ble_mesh_model_t s_root_models[] = {
     ESP_BLE_MESH_MODEL_CFG_SRV(&s_cfg_srv),
     ESP_BLE_MESH_MODEL_CFG_CLI(&s_cfg_cli),
@@ -200,6 +258,7 @@ static esp_ble_mesh_model_t s_root_models[] = {
 
 static esp_ble_mesh_model_t s_vnd_models[] = {
     ESP_BLE_MESH_VENDOR_MODEL(AMARAN_VENDOR_COMPANY_ID, 0x0000, s_vnd_ops, NULL, &s_vnd_cli),
+    ESP_BLE_MESH_VENDOR_MODEL(NANLITE_MESH_COMPANY_ID, NANLITE_MESH_MODEL_ID, s_nanlite_ops, NULL, &s_nanlite_cli),
 };
 
 static esp_ble_mesh_elem_t s_elements[] = {
@@ -301,19 +360,83 @@ static esp_err_t save_models(nvs_handle_t h) {
     return nvs_set_blob(h, NVS_KEY_MODELS, s_models, sizeof(s_models));
 }
 
+static esp_err_t save_nanlite_meta(nvs_handle_t h) {
+    return nvs_set_blob(h, NVS_KEY_NANLITE, s_nanlite, sizeof(s_nanlite));
+}
+
 static esp_err_t save_cfg_nvs(void) {
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
-    err = nvs_set_blob(h, NVS_KEY_CFG, &s_cfg, sizeof(s_cfg));
+    // Write identity metadata first. A partial write must not publish a new
+    // Nanlite address in cfg_v6 without its matching transport record.
+    err = save_nanlite_meta(h);
     if (err == ESP_OK) err = save_models(h);
+    if (err == ESP_OK) err = nvs_set_blob(h, NVS_KEY_CFG, &s_cfg, sizeof(s_cfg));
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     return err;
 }
 
+nanlite_transport_t amaran_mesh_nanlite_transport(uint8_t slot) {
+    if (slot >= AMARAN_SLOT_COUNT || !s_cfg.slot_paired[slot]) return NANLITE_TRANSPORT_NONE;
+    if (godox_saved(s_cfg.slot_kind[slot])) return NANLITE_TRANSPORT_NONE;
+    return nanlite_bound_transport(&s_nanlite[slot], s_cfg.slot_mac[slot], s_cfg.slot_addr[slot]);
+}
+
+bool amaran_mesh_nanlite_manual(uint8_t slot) {
+    return is_nanlite_slot(slot) && s_nanlite[slot].manual;
+}
+
+uint8_t amaran_mesh_nanlite_model(uint8_t slot) {
+    if (amaran_mesh_nanlite_transport(slot) == NANLITE_TRANSPORT_NONE) return NANLITE_MODEL_UNKNOWN;
+    return nanlite_model_by_id(s_nanlite[slot].model_id)->id;
+}
+
+uint8_t amaran_mesh_nanlite_addr_type(uint8_t slot) {
+    if (slot >= AMARAN_SLOT_COUNT) return 0;
+    return s_nanlite[slot].addr_type;
+}
+
+esp_err_t amaran_mesh_set_nanlite_model(uint8_t slot, uint8_t model_id) {
+    if (slot >= AMARAN_SLOT_COUNT || !s_cfg.slot_paired[slot] ||
+        amaran_mesh_nanlite_transport(slot) == NANLITE_TRANSPORT_NONE ||
+        model_id >= NANLITE_MODEL_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    nanlite_slot_meta_t old = s_nanlite[slot];
+    s_nanlite[slot].model_id = model_id;
+    s_nanlite[slot].manual = model_id != 0;
+    err = save_nanlite_meta(h);
+    if (err == ESP_OK) err = nvs_commit(h);
+    if (err != ESP_OK) s_nanlite[slot] = old;
+    nvs_close(h);
+    return err;
+}
+
+// Keep the controller's own Nanlite AppKey separate from Sidus/Godox and
+// from the fixed example material used in public protocol captures.
+static void load_nanlite_key(void) {
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
+    size_t len = sizeof(s_nl_app_key);
+    esp_err_t err = nvs_get_blob(h, NVS_KEY_NL_APP, s_nl_app_key, &len);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        len = sizeof(s_nl_app_key);
+        esp_fill_random(s_nl_app_key, sizeof(s_nl_app_key));
+        err = nvs_set_blob(h, NVS_KEY_NL_APP, s_nl_app_key, sizeof(s_nl_app_key));
+        if (err == ESP_OK) err = nvs_commit(h);
+    }
+    nvs_close(h);
+    s_nl_key_valid = err == ESP_OK && len == sizeof(s_nl_app_key);
+    if (!s_nl_key_valid) ESP_LOGW(TAG, "Nanlite Mesh key unavailable");
+}
+
 amaran_model_t amaran_mesh_model_override(uint8_t slot) {
-    if (slot >= AMARAN_SLOT_COUNT || !s_cfg.slot_paired[slot]) return AMARAN_UNKNOWN;
+    if (slot >= AMARAN_SLOT_COUNT || !s_cfg.slot_paired[slot] || is_nanlite_slot(slot)) return AMARAN_UNKNOWN;
     const model_override_t *m = &s_models[slot];
     if (m->addr != s_cfg.slot_addr[slot] || memcmp(m->mac, s_cfg.slot_mac[slot], 6) ||
         m->model >= AMARAN_MODEL_COUNT) return AMARAN_UNKNOWN;
@@ -321,7 +444,7 @@ amaran_model_t amaran_mesh_model_override(uint8_t slot) {
 }
 
 amaran_model_t amaran_mesh_model(uint8_t slot) {
-    if (slot >= AMARAN_SLOT_COUNT || !s_cfg.slot_paired[slot]) return AMARAN_UNKNOWN;
+    if (slot >= AMARAN_SLOT_COUNT || !s_cfg.slot_paired[slot] || is_nanlite_slot(slot)) return AMARAN_UNKNOWN;
     amaran_model_t model = amaran_mesh_model_override(slot);
     return model ? model : amaran_identify(s_cfg.slot_name[slot]);
 }
@@ -337,7 +460,7 @@ bool amaran_mesh_get_slot_version(uint8_t slot, amaran_version_t *out) {
 
 esp_err_t amaran_mesh_set_model(uint8_t slot, amaran_model_t model) {
     if (slot >= AMARAN_SLOT_COUNT || !s_cfg.slot_paired[slot] ||
-        godox_saved(s_cfg.slot_kind[slot]) || (unsigned)model >= AMARAN_MODEL_COUNT) return ESP_ERR_INVALID_ARG;
+        is_nanlite_slot(slot) || godox_saved(s_cfg.slot_kind[slot]) || (unsigned)model >= AMARAN_MODEL_COUNT) return ESP_ERR_INVALID_ARG;
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
@@ -377,6 +500,8 @@ static void migrate_fixture_identity(void) {
 
 static void init_default_standalone_cfg(void) {
     memset(s_models, 0, sizeof(s_models));
+    memset(s_nanlite, 0, sizeof(s_nanlite));
+    memset(s_nl_full_state, 0, sizeof(s_nl_full_state));
     memset(&s_cfg, 0, sizeof(s_cfg));
     esp_fill_random(s_cfg.net_key, 16);
     esp_fill_random(s_cfg.app_key, 16);
@@ -438,6 +563,7 @@ static void copy_cfg_v5(const amaran_mesh_cfg_v5_t *v5) {
 static void load_cfg_nvs(void) {
     memset(&s_cfg, 0, sizeof(s_cfg));
     memset(s_models, 0, sizeof(s_models));
+    memset(s_nanlite, 0, sizeof(s_nanlite));
     nvs_handle_t h;
     bool loaded = false;
     bool migrated_identity = false;
@@ -497,6 +623,16 @@ static void load_cfg_nvs(void) {
                     ESP_LOGI(TAG, "Migrated 5-slot model overrides from models_v1 to models_v2");
                 } else {
                     memset(s_models, 0, sizeof(s_models));
+                }
+            }
+            size_t nl_sz = sizeof(s_nanlite);
+            if (nvs_get_blob(h, NVS_KEY_NANLITE, s_nanlite, &nl_sz) != ESP_OK || nl_sz != sizeof(s_nanlite)) {
+                memset(s_nanlite, 0, sizeof(s_nanlite));
+            }
+            for (int i = 0; i < AMARAN_SLOT_COUNT; ++i) {
+                if (amaran_mesh_nanlite_transport(i) == NANLITE_TRANSPORT_NONE) {
+                    s_nanlite[i] = (nanlite_slot_meta_t){0};
+                    if (s_cfg.slot_addr[i] == 0) s_cfg.slot_paired[i] = false;
                 }
             }
         }
@@ -585,7 +721,7 @@ static void snoop_net_pdu(const uint8_t *raw, size_t raw_len, int8_t rssi) {
     uint16_t src = ((uint16_t)copy[5] << 8) | copy[6];
     uint16_t dst = ((uint16_t)copy[7] << 8) | copy[8];
 
-    if (src == s_cfg.node_addr || !ESP_BLE_MESH_ADDR_IS_UNICAST(src)) return;
+    if (src == s_cfg.node_addr || !ESP_BLE_MESH_ADDR_IS_UNICAST(src) || nanlite_mesh_slot(src) >= 0) return;
 
     const uint8_t *lt_pdu = &copy[BLE_MESH_NET_HDR_LEN];
     size_t lt_len = buf.len - BLE_MESH_NET_HDR_LEN;
@@ -771,6 +907,9 @@ static void stop_name_scan(void) {
 static void apply_scan_info(amaran_scan_dev_t *dev, const ble_name_entry_t *entry) {
     if (entry->name[0]) memcpy(dev->name, entry->name, sizeof(dev->name));
     dev->sidus_report |= entry->sidus_report;
+    dev->nanlite_uart_svc |= entry->nanlite_uart_svc;
+    dev->feasy_svc |= entry->feasy_svc;
+    if (entry->manual_nanlite && !dev->manual_nanlite) dev->manual_nanlite = entry->manual_nanlite;
     if (entry->uuid_model && !dev->uuid_model) dev->uuid_model = entry->uuid_model;
     if (entry->radio) dev->radio = entry->radio;
     if (entry->same_network) dev->same_network = true;
@@ -866,7 +1005,7 @@ bool amaran_mesh_update_names(void) {
                     memcmp(s_name_cache[j].addr, s_cfg.slot_mac[i], 6)) continue;
                 const char *name = s_name_cache[j].name;
                 fixture_brand_t brand = fixture_identify(name, false, AMARAN_UNKNOWN).brand;
-                if (brand == BRAND_GODOX || brand == BRAND_CONFLICT) break;
+                if (brand == BRAND_GODOX || brand == BRAND_NANLITE || brand == BRAND_CONFLICT) break;
                 amaran_light_kind_t kind = kind_from_name(name);
                 if (kind == AMARAN_KIND_UNKNOWN) break;
                 snprintf(s_cfg.slot_name[i], sizeof(s_cfg.slot_name[i]), "%s", name);
@@ -880,7 +1019,7 @@ bool amaran_mesh_update_names(void) {
         s_caps_pending = false;
         changed = true;
         for (int i = 0; i < AMARAN_SLOT_COUNT; ++i) {
-            if (!s_cfg.slot_paired[i] || godox_saved(s_cfg.slot_kind[i]) || !s_slot_ver[i].valid)
+            if (!s_cfg.slot_paired[i] || godox_saved(s_cfg.slot_kind[i]) || is_nanlite_slot((uint8_t)i) || !s_slot_ver[i].valid)
                 continue;
             if (s_cfg.slot_kind[i] != s_slot_ver[i].kind && !amaran_mesh_model(i)) {
                 s_cfg.slot_kind[i] = s_slot_ver[i].kind;
@@ -910,6 +1049,17 @@ static bool local_net_id_matches(const uint8_t net_id[8]) {
     return memcmp(sub->keys[0].net_id, net_id, 8) == 0;
 }
 
+static void cache_nanlite_ad(const uint8_t addr[6], uint8_t addr_type, int8_t rssi,
+                             bool uart_svc, bool feasy_svc) {
+    lock_state();
+    ble_name_entry_t *entry = find_or_alloc_cache_locked(addr, rssi);
+    entry->addr_type = addr_type;
+    if (uart_svc) entry->nanlite_uart_svc = true;
+    if (feasy_svc) entry->feasy_svc = true;
+    sync_scan_list_locked(addr, entry);
+    unlock_state();
+}
+
 static void ble_scan_cb(esp_ble_mesh_ble_cb_event_t event,
                         esp_ble_mesh_ble_cb_param_t *param) {
     if (event != ESP_BLE_MESH_SCAN_BLE_ADVERTISING_PKT_EVT || (!s_scanning && !s_name_probe)) return;
@@ -918,7 +1068,8 @@ static void ble_scan_cb(esp_ble_mesh_ble_cb_event_t event,
     if (!rpt->data || rpt->length < 2) return;
 
     // Parse standard BLE AD structures for Complete (0x09) or Shortened (0x08) Local Name,
-    // Manufacturer Specific Data (0xFF), and Mesh Provisioning/Proxy Service Data (0x16).
+    // Manufacturer Specific Data (0xFF), Mesh Provisioning/Proxy Service Data (0x16),
+    // and Nanlite UART (0003cdd0) / Feasycom (0xFFF0) service UUIDs.
     uint16_t pos = 0;
     while (pos + 1 < rpt->length) {
         uint8_t field_len = rpt->data[pos];
@@ -932,6 +1083,9 @@ static void ble_scan_cb(esp_ble_mesh_ble_cb_event_t event,
             memcpy(name, data, nlen);
             name[nlen] = '\0';
             cache_ble_info(rpt->addr, name, ad_type == 0x09, rpt->rssi, 0, 0, false, 0, AMARAN_UNKNOWN, false);
+            if (nanlite_is_brand_name(name) || nanlite_identify(name)) {
+                cache_nanlite_ad(rpt->addr, rpt->addr_type, rpt->rssi, false, false);
+            }
         } else if (ad_type == 0xff) {
             uint16_t radio = godox_report_id(rpt->addr, data, dlen);
             if (radio) {
@@ -941,6 +1095,10 @@ static void ble_scan_cb(esp_ble_mesh_ble_cb_event_t event,
                 cache_ble_info(rpt->addr, NULL, false, rpt->rssi, 0,
                                fixture_sidus_node(rpt->addr, data, dlen), false, 0, AMARAN_UNKNOWN, false);
             }
+        } else if (nanlite_ad_has_uart_service(ad_type, data, dlen)) {
+            cache_nanlite_ad(rpt->addr, rpt->addr_type, rpt->rssi, true, false);
+        } else if (nanlite_ad_has_feasy_service(ad_type, data, dlen)) {
+            cache_nanlite_ad(rpt->addr, rpt->addr_type, rpt->rssi, false, true);
         } else {
             uint8_t net_id[8];
             bool is_sidus_uuid = false;
@@ -1100,8 +1258,12 @@ static void finish_pairing_success(void) {
     uint16_t addr = s_pair.assigned_addr;
 
     if (slot < AMARAN_SLOT_COUNT) {
+        if (s_pair.nanlite_mesh && s_cfg.slot_paired[slot]) {
+            set_pair_state(AMARAN_PAIR_FAILED, UI_SCAN_CHANGED);
+            return;
+        }
         bool same_device = s_cfg.slot_paired[slot] && !memcmp(s_cfg.slot_mac[slot], s_pair.addr, 6);
-        if (!same_device || s_pair.godox || s_pair.amaran_model != AMARAN_UNKNOWN) {
+        if (!same_device || s_pair.godox || s_pair.nanlite_mesh || s_pair.amaran_model != AMARAN_UNKNOWN) {
             s_models[slot] = (model_override_t){0};
         } else {
             s_models[slot].addr = addr;
@@ -1110,7 +1272,17 @@ static void finish_pairing_success(void) {
         forget_godox_power(slot);
         s_cfg.slot_paired[slot] = true;
         s_cfg.slot_addr[slot]   = addr;
-        if (s_pair.godox) {
+        memset(&s_nanlite[slot], 0, sizeof(s_nanlite[slot]));
+        if (s_pair.nanlite_mesh) {
+            const nanlite_model_t *nlm = nanlite_model_by_id(s_pair.nanlite_model);
+            s_nanlite[slot].transport = NANLITE_TRANSPORT_MESH;
+            s_nanlite[slot].model_id  = s_pair.nanlite_model;
+            s_nanlite[slot].manual = s_pair.nanlite_manual;
+            s_nanlite[slot].addr_type = s_pair.addr_type;
+            s_nanlite[slot].mesh_addr = addr;
+            memcpy(s_nanlite[slot].mac, s_pair.addr, 6);
+            s_cfg.slot_kind[slot] = nlm->profile.kind;
+        } else if (s_pair.godox) {
             s_cfg.slot_kind[slot] = godox_slot_kind(s_pair.godox);
         } else if (s_pair.amaran_model != AMARAN_UNKNOWN) {
             s_cfg.slot_kind[slot] = amaran_profile(s_pair.amaran_model)->kind;
@@ -1120,7 +1292,16 @@ static void finish_pairing_success(void) {
         s_godox_hsi[slot] = s_godox_query_cct[slot] = false;
         memcpy(s_cfg.slot_mac[slot], s_pair.addr, 6);
 
-        if (s_pair.godox) {
+        if (s_pair.nanlite_mesh) {
+            const nanlite_model_t *nlm = nanlite_model_by_id(s_pair.nanlite_model);
+            if (nlm->id != NANLITE_MODEL_UNKNOWN) {
+                snprintf(s_cfg.slot_name[slot], sizeof(s_cfg.slot_name[slot]), "Nanlite %s", nlm->profile.name);
+            } else if (s_pair.ble_name[0]) {
+                snprintf(s_cfg.slot_name[slot], sizeof(s_cfg.slot_name[slot]), "%s", s_pair.ble_name);
+            } else {
+                snprintf(s_cfg.slot_name[slot], sizeof(s_cfg.slot_name[slot]), "Nanlite Mesh");
+            }
+        } else if (s_pair.godox) {
             snprintf(s_cfg.slot_name[slot], sizeof(s_cfg.slot_name[slot]), "Godox %s", s_pair.godox->profile.name);
         } else if (s_pair.amaran_model != AMARAN_UNKNOWN) {
             if (s_pair.ble_name[0] && amaran_identify(s_pair.ble_name) == s_pair.amaran_model) {
@@ -1132,7 +1313,11 @@ static void finish_pairing_success(void) {
         } else if (!same_device || s_pair.ble_name[0]) {
             snprintf(s_cfg.slot_name[slot], sizeof(s_cfg.slot_name[slot]), "%s", s_pair.ble_name);
         }
-        save_cfg_nvs();
+        s_nl_full_state[slot] = false;
+        if (save_cfg_nvs() != ESP_OK) {
+            set_pair_state(AMARAN_PAIR_FAILED, UI_SCAN_SAVE_ERROR);
+            return;
+        }
         lock_state();
         s_caps_pending = true;
         unlock_state();
@@ -1148,9 +1333,12 @@ static void finish_pairing_success(void) {
     unlock_state();
 
     const amaran_profile_t *profile = amaran_profile(amaran_mesh_model(slot));
-    const char *kind_label = s_pair.godox ? s_pair.godox->profile.name : profile->name[0] ? profile->name :
-                             s_pair.detected_kind == AMARAN_KIND_RGB_CCT ? "全彩 RGB" :
-                             s_pair.detected_kind == AMARAN_KIND_BI_COLOR ? "双色温" : "类型待确认";
+    const char *kind_label = s_pair.nanlite_mesh
+                                 ? (s_pair.nanlite_model ? nanlite_model_by_id(s_pair.nanlite_model)->profile.name : "Nanlite Mesh")
+                                 : s_pair.godox ? s_pair.godox->profile.name
+                                 : profile->name[0] ? profile->name
+                                 : s_pair.detected_kind == AMARAN_KIND_RGB_CCT ? "全彩 RGB"
+                                 : s_pair.detected_kind == AMARAN_KIND_BI_COLOR ? "双色温" : "类型待确认";
     char msg[80];
     snprintf(msg, sizeof(msg), "配对成功！%s (0x%04X)", kind_label, addr);
     set_pair_state(AMARAN_PAIR_DONE, msg);
@@ -1158,7 +1346,7 @@ static void finish_pairing_success(void) {
              slot, addr, kind_label, s_cfg.slot_name[slot]);
 
     // Trigger immediate capability + status poll so the newly paired light shows online + live state
-    if (!s_pair.godox) amaran_mesh_send_version_req(addr);
+    if (!s_pair.godox && !s_pair.nanlite_mesh) amaran_mesh_send_version_req(addr);
     amaran_mesh_send_status_req(addr);
     amaran_mesh_schedule_refresh();
 }
@@ -1286,6 +1474,23 @@ static void parse_comp_data_page0(const uint8_t *data, size_t len, uint16_t prim
         return;
     }
 
+    if (s_pair.nanlite_mesh) {
+        if (!nanlite_mesh_primary_model(data, len)) {
+            s_pair.model_count = 0;
+            return;
+        }
+        // Bind Feasycom vendor server 0x1111:0x1111 on primary element; skip Sidus group sub.
+        s_pair.detected_kind = nanlite_model_by_id(s_pair.nanlite_model)->profile.kind;
+        s_pair.model_count = 0;
+        s_pair.models[s_pair.model_count++] = (bind_model_item_t){
+            .elem_addr = primary_addr,
+            .cid = NANLITE_MESH_COMPANY_ID,
+            .model_id = NANLITE_MESH_MODEL_ID,
+            .sub_group = false,
+        };
+        return;
+    }
+
     // A vendor model can provide color controls even when SIG only lists CTL.
     s_pair.detected_kind = kind_from_name(s_pair.ble_name);
     if (has_hsl) {
@@ -1352,13 +1557,22 @@ static void sync_provisioner_keys_now(void) {
     };
     esp_ble_mesh_provisioner_set_prov_data_info(&info);
 
-    // 3. Add or update local AppKey 0
+    // 3. Add or update local AppKey 0 (Amaran/Godox) and AppKey 1 (Nanlite Feasycom)
     if (!s_app_key_added) {
         err = esp_ble_mesh_provisioner_add_local_app_key(s_cfg.app_key, NET_KEY_INDEX, APP_KEY_INDEX);
         if (err != ESP_OK) ESP_LOGE(TAG, "add_local_app_key err=%d", err);
     } else {
         err = esp_ble_mesh_provisioner_update_local_app_key(s_cfg.app_key, NET_KEY_INDEX, APP_KEY_INDEX);
         if (err != ESP_OK) ESP_LOGE(TAG, "update_local_app_key err=%d", err);
+    }
+    s_nl_bound = false;
+    if (!s_nl_key_valid) return;
+    if (!s_nl_app_key_added) {
+        err = esp_ble_mesh_provisioner_add_local_app_key(s_nl_app_key, NET_KEY_INDEX, NANLITE_APP_KEY_INDEX);
+        if (err != ESP_OK) ESP_LOGW(TAG, "add_local_app_key(nanlite) err=%d", err);
+    } else {
+        err = esp_ble_mesh_provisioner_update_local_app_key(s_nl_app_key, NET_KEY_INDEX, NANLITE_APP_KEY_INDEX);
+        if (err != ESP_OK) ESP_LOGW(TAG, "update_local_app_key(nanlite) err=%d", err);
     }
 }
 
@@ -1377,21 +1591,37 @@ static void prov_cb(esp_ble_mesh_prov_cb_event_t event,
 
     case ESP_BLE_MESH_PROVISIONER_ADD_LOCAL_APP_KEY_COMP_EVT:
         if (param->provisioner_add_app_key_comp.err_code == ESP_OK) {
-            s_app_key_added = true;
-            esp_ble_mesh_provisioner_bind_app_key_to_local_model(
-                s_cfg.node_addr, APP_KEY_INDEX, 0x0000, AMARAN_VENDOR_COMPANY_ID);
+            if (param->provisioner_add_app_key_comp.app_idx == NANLITE_APP_KEY_INDEX) {
+                s_nl_app_key_added = true;
+                esp_ble_mesh_provisioner_bind_app_key_to_local_model(
+                    s_cfg.node_addr, NANLITE_APP_KEY_INDEX, NANLITE_MESH_MODEL_ID, NANLITE_MESH_COMPANY_ID);
+            } else {
+                s_app_key_added = true;
+                esp_ble_mesh_provisioner_bind_app_key_to_local_model(
+                    s_cfg.node_addr, APP_KEY_INDEX, 0x0000, AMARAN_VENDOR_COMPANY_ID);
+            }
         }
         break;
 
     case ESP_BLE_MESH_PROVISIONER_UPDATE_LOCAL_APP_KEY_COMP_EVT:
         if (param->provisioner_update_app_key_comp.err_code == ESP_OK) {
-            esp_ble_mesh_provisioner_bind_app_key_to_local_model(
-                s_cfg.node_addr, APP_KEY_INDEX, 0x0000, AMARAN_VENDOR_COMPANY_ID);
+            if (param->provisioner_update_app_key_comp.app_idx == NANLITE_APP_KEY_INDEX) {
+                esp_ble_mesh_provisioner_bind_app_key_to_local_model(
+                    s_cfg.node_addr, NANLITE_APP_KEY_INDEX, NANLITE_MESH_MODEL_ID, NANLITE_MESH_COMPANY_ID);
+            } else {
+                esp_ble_mesh_provisioner_bind_app_key_to_local_model(
+                    s_cfg.node_addr, APP_KEY_INDEX, 0x0000, AMARAN_VENDOR_COMPANY_ID);
+            }
         }
         break;
 
     case ESP_BLE_MESH_PROVISIONER_BIND_APP_KEY_TO_MODEL_COMP_EVT:
         if (param->provisioner_bind_app_key_to_model_comp.err_code == ESP_OK) {
+            if (param->provisioner_bind_app_key_to_model_comp.company_id == NANLITE_MESH_COMPANY_ID) {
+                s_nl_bound = true;
+                ESP_LOGI(TAG, "Nanlite Feasycom Mesh model 0x1111:0x1111 bound to AppKey %u", NANLITE_APP_KEY_INDEX);
+                break;
+            }
             register_all_slots_in_pvnr();
             s_provisioned = true;
             ESP_LOGI(TAG, "Sidus Provisioner READY (%s): node=0x%04X iv=0x%08lX seq=%lu slots=[0x%04X, 0x%04X, 0x%04X]",
@@ -1525,7 +1755,8 @@ static void cfg_cli_cb(esp_ble_mesh_cfg_client_cb_event_t event,
                 cfg_set_common(&common, addr, opcode);
                 ss.app_key_add.net_idx = NET_KEY_INDEX;
                 ss.app_key_add.app_idx = APP_KEY_INDEX;
-                memcpy(ss.app_key_add.app_key, s_cfg.app_key, 16);
+                memcpy(ss.app_key_add.app_key,
+                       s_pair.nanlite_mesh ? s_nl_app_key : s_cfg.app_key, 16);
                 esp_ble_mesh_config_client_set_state(&common, &ss);
                 return;
             } else if (opcode == ESP_BLE_MESH_MODEL_OP_MODEL_APP_BIND) {
@@ -1556,14 +1787,20 @@ static void cfg_cli_cb(esp_ble_mesh_cfg_client_cb_event_t event,
         struct net_buf_simple *cd = param->status_cb.comp_data_status.composition_data;
         parse_comp_data_page0(cd ? cd->data : NULL, cd ? cd->len : 0, addr);
 
-        // Next: send AppKey Add
+        if (s_pair.nanlite_mesh && (param->status_cb.comp_data_status.page != 0 || !s_pair.model_count)) {
+            set_pair_state(AMARAN_PAIR_FAILED, "未发现南光控制模型");
+            return;
+        }
+        // Remote index 0 is local to the lamp. Our provisioner uses slot 1
+        // for the same key to preserve the original Sidus binding at slot 0.
         set_pair_state(AMARAN_PAIR_APP_KEY, "正在写入应用密钥 (AppKey)...");
         esp_ble_mesh_client_common_param_t common;
         esp_ble_mesh_cfg_client_set_state_t set_state = {0};
         cfg_set_common(&common, addr, ESP_BLE_MESH_MODEL_OP_APP_KEY_ADD);
         set_state.app_key_add.net_idx = NET_KEY_INDEX;
         set_state.app_key_add.app_idx = APP_KEY_INDEX;
-        memcpy(set_state.app_key_add.app_key, s_cfg.app_key, 16);
+        memcpy(set_state.app_key_add.app_key,
+               s_pair.nanlite_mesh ? s_nl_app_key : s_cfg.app_key, 16);
         esp_ble_mesh_config_client_set_state(&common, &set_state);
     } else if (event == ESP_BLE_MESH_CFG_CLIENT_SET_STATE_EVT) {
         if (opcode == ESP_BLE_MESH_MODEL_OP_APP_KEY_ADD) {
@@ -1605,9 +1842,32 @@ static void cfg_srv_cb(esp_ble_mesh_cfg_server_cb_event_t event,
     (void)param;
 }
 
+static void receive_nanlite(const esp_ble_mesh_msg_ctx_t *ctx, const uint8_t *msg, size_t len) {
+    if (!ctx || !msg || !s_status_cb || ctx->app_idx != NANLITE_APP_KEY_INDEX ||
+        ctx->net_idx != NET_KEY_INDEX || ctx->recv_dst != s_cfg.node_addr) return;
+    int slot = nanlite_mesh_slot(ctx->addr);
+    if (slot < 0) return;
+    const amaran_profile_t *p = &nanlite_model_by_id(amaran_mesh_nanlite_model(slot))->profile;
+    amaran_status_t report = {0};
+    if (nanlite_mesh_decode_state(p, msg, len, &report)) {
+        s_nl_full_state[slot] = true;
+    } else if (s_nl_full_state[slot] || len != NANLITE_MESH_FRAME_SIZE ||
+               !nanlite_mesh_decode_reply(p, msg, &report, NULL)) {
+        return;
+    }
+    ++s_rx_snoop_count;
+    s_status_cb(ctx->addr, ctx->recv_rssi, &report);
+}
+
 static void custom_model_cb(esp_ble_mesh_model_cb_event_t event,
                             esp_ble_mesh_model_cb_param_t *param) {
-    if (event == ESP_BLE_MESH_MODEL_OPERATION_EVT && param->model_operation.ctx) {
+    if (event == ESP_BLE_MESH_CLIENT_MODEL_RECV_PUBLISH_MSG_EVT &&
+        param->client_recv_publish_msg.opcode == NANLITE_OP) {
+        receive_nanlite(param->client_recv_publish_msg.ctx, param->client_recv_publish_msg.msg,
+                        param->client_recv_publish_msg.length);
+    } else if (event == ESP_BLE_MESH_MODEL_OPERATION_EVT && param->model_operation.ctx) {
+        if (param->model_operation.opcode == NANLITE_OP)
+            receive_nanlite(param->model_operation.ctx, param->model_operation.msg, param->model_operation.length);
         ESP_LOGI(TAG, "[MODEL RX] src=0x%04X dst=0x%04X op=0x%06lX len=%u rssi=%d",
                  param->model_operation.ctx->addr,
                  param->model_operation.ctx->recv_dst,
@@ -1670,6 +1930,7 @@ esp_err_t amaran_mesh_init(amaran_status_cb_t status_cb) {
     s_status_cb = status_cb;
     s_lock = xSemaphoreCreateMutex();
     load_cfg_nvs();
+    load_nanlite_key();
 
     esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT));
@@ -1705,6 +1966,11 @@ esp_err_t amaran_mesh_init(amaran_status_cb_t status_cb) {
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "client_model_init failed: %s", esp_err_to_name(err));
         return err;
+    }
+
+    err = esp_ble_mesh_client_model_init(&s_vnd_models[1]);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "nanlite client_model_init failed: %s", esp_err_to_name(err));
     }
 
     err = esp_ble_mesh_provisioner_prov_enable(
@@ -1784,9 +2050,11 @@ esp_err_t amaran_mesh_set_keys(const uint8_t net_key[16], const uint8_t app_key[
 
 esp_err_t amaran_mesh_set_slot(uint8_t slot, uint16_t unicast_addr, const char *opt_name) {
     if (slot >= AMARAN_SLOT_COUNT) return ESP_ERR_INVALID_ARG;
-    if (godox_node(unicast_addr)) return ESP_ERR_NOT_SUPPORTED;
+    if (amaran_pair_is_active(s_pair.state)) return ESP_ERR_INVALID_STATE;
+    if (godox_node(unicast_addr) || nanlite_mesh_slot(unicast_addr) >= 0 || is_nanlite_slot(slot)) return ESP_ERR_NOT_SUPPORTED;
     if (s_cfg.slot_addr[slot] != unicast_addr || !s_cfg.slot_paired[slot]) {
         s_models[slot] = (model_override_t){0};
+        memset(&s_nanlite[slot], 0, sizeof(s_nanlite[slot]));
         s_cfg.slot_kind[slot] = AMARAN_KIND_UNKNOWN;
         s_cfg.slot_name[slot][0] = '\0';
         memset(s_cfg.slot_mac[slot], 0, sizeof(s_cfg.slot_mac[slot]));
@@ -1804,10 +2072,96 @@ esp_err_t amaran_mesh_set_slot(uint8_t slot, uint16_t unicast_addr, const char *
     return save_cfg_nvs();
 }
 
+static esp_err_t save_nanlite_slot(uint8_t slot, nanlite_transport_t transport,
+                                       uint8_t model_id, uint16_t unicast_addr,
+                                       const uint8_t mac[6], uint8_t addr_type,
+                                       const char *opt_name, bool manual) {
+    if (slot >= AMARAN_SLOT_COUNT || model_id >= NANLITE_MODEL_COUNT) return ESP_ERR_INVALID_ARG;
+    if (transport != NANLITE_TRANSPORT_UART && transport != NANLITE_TRANSPORT_MESH) return ESP_ERR_INVALID_ARG;
+    if (transport == NANLITE_TRANSPORT_MESH && (unicast_addr < 0x0002 || unicast_addr >= 0x8000)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!mac || (transport == NANLITE_TRANSPORT_UART &&
+        (addr_type > 1 || !memcmp(mac, (uint8_t[6]){0}, 6) ||
+         !memcmp(mac, (uint8_t[6]){255,255,255,255,255,255}, 6)))) return ESP_ERR_INVALID_ARG;
+    lock_state();
+    if (s_cfg.slot_paired[slot] || s_restore_running || amaran_pair_is_active(s_pair.state) ||
+        (transport == NANLITE_TRANSPORT_MESH && unicast_addr == s_cfg.node_addr)) {
+        unlock_state();
+        return ESP_ERR_INVALID_STATE;
+    }
+    int uart_slots = 0;
+    for (int i = 0; i < AMARAN_SLOT_COUNT; ++i) {
+        if (!s_cfg.slot_paired[i]) continue;
+        if (nanlite_endpoint_conflicts(transport, mac, unicast_addr, s_cfg.slot_mac[i], s_cfg.slot_addr[i])) {
+            unlock_state();
+            return ESP_ERR_INVALID_STATE;
+        }
+        if (amaran_mesh_nanlite_transport(i) == NANLITE_TRANSPORT_UART) ++uart_slots;
+    }
+    if (transport == NANLITE_TRANSPORT_UART && uart_slots >= NANLITE_GATT_MAX_LINKS) {
+        unlock_state();
+        return ESP_ERR_NO_MEM;
+    }
+    const nanlite_model_t *m = nanlite_model_by_id(model_id);
+    model_override_t old_model = s_models[slot];
+    uint8_t old_kind = s_cfg.slot_kind[slot], old_mac[6];
+    char old_name[sizeof(s_cfg.slot_name[slot])];
+    memcpy(old_mac, s_cfg.slot_mac[slot], 6);
+    memcpy(old_name, s_cfg.slot_name[slot], sizeof(old_name));
+    s_models[slot] = (model_override_t){0};
+    s_slot_ver[slot] = (amaran_version_t){0};
+    s_nl_full_state[slot] = false;
+    s_cfg.slot_addr[slot] = (transport == NANLITE_TRANSPORT_MESH) ? unicast_addr : 0;
+    s_cfg.slot_kind[slot] = m->profile.kind;
+    memcpy(s_cfg.slot_mac[slot], mac, 6);
+
+    memset(&s_nanlite[slot], 0, sizeof(s_nanlite[slot]));
+    s_nanlite[slot].transport = (uint8_t)transport;
+    s_nanlite[slot].model_id = model_id;
+    s_nanlite[slot].manual = manual;
+    s_nanlite[slot].addr_type = addr_type;
+    s_nanlite[slot].mesh_addr = s_cfg.slot_addr[slot];
+    memcpy(s_nanlite[slot].mac, s_cfg.slot_mac[slot], 6);
+
+    if (opt_name && opt_name[0]) {
+        snprintf(s_cfg.slot_name[slot], sizeof(s_cfg.slot_name[slot]), "%s", opt_name);
+    } else if (m->id != NANLITE_MODEL_UNKNOWN) {
+        snprintf(s_cfg.slot_name[slot], sizeof(s_cfg.slot_name[slot]), "Nanlite %s", m->profile.name);
+    } else {
+        snprintf(s_cfg.slot_name[slot], sizeof(s_cfg.slot_name[slot]), "南光蓝牙灯");
+    }
+
+    s_cfg.slot_paired[slot] = true;
+    esp_err_t err = save_cfg_nvs();
+    if (err != ESP_OK) {
+        s_cfg.slot_paired[slot] = false;
+        s_cfg.slot_addr[slot] = 0;
+        s_cfg.slot_kind[slot] = old_kind;
+        memcpy(s_cfg.slot_mac[slot], old_mac, 6);
+        memcpy(s_cfg.slot_name[slot], old_name, sizeof(old_name));
+        s_models[slot] = old_model;
+        s_nanlite[slot] = (nanlite_slot_meta_t){0};
+    }
+    unlock_state();
+    if (err != ESP_OK) return err;
+    forget_godox_power(slot);
+    if (s_provisioned && transport == NANLITE_TRANSPORT_MESH)
+        ensure_slot_registered_in_pvnr(unicast_addr);
+    if (transport == NANLITE_TRANSPORT_UART) nanlite_gatt_sync_slots();
+    return ESP_OK;
+}
+
+esp_err_t amaran_mesh_set_nanlite_slot(uint8_t slot, nanlite_transport_t transport,
+                                       uint8_t model_id, uint16_t unicast_addr,
+                                       const uint8_t mac[6], uint8_t addr_type, const char *name) {
+    return save_nanlite_slot(slot, transport, model_id, unicast_addr, mac, addr_type, name, model_id != 0);
+}
+
 bool amaran_mesh_confirm_color(uint8_t slot, uint16_t addr) {
     if (slot >= AMARAN_SLOT_COUNT) return false;
     lock_state();
-    bool changed = !godox_saved(s_cfg.slot_kind[slot]) &&
+    bool changed = !is_nanlite_slot(slot) && !godox_saved(s_cfg.slot_kind[slot]) &&
                    s_cfg.slot_paired[slot] && s_cfg.slot_addr[slot] == addr &&
                    s_cfg.slot_kind[slot] != AMARAN_KIND_RGB_CCT;
     if (changed) s_cfg.slot_kind[slot] = AMARAN_KIND_RGB_CCT;
@@ -1835,8 +2189,11 @@ esp_err_t amaran_mesh_unpair_slot(uint8_t slot) {
     if (slot >= AMARAN_SLOT_COUNT) return ESP_ERR_INVALID_ARG;
     // Keep slot_mac, slot_kind, and MAC-bound model as identity hints only, not a live pairing.
     uint16_t old_addr = s_cfg.slot_addr[slot];
+    bool was_nl_uart = (amaran_mesh_nanlite_transport(slot) == NANLITE_TRANSPORT_UART);
     remember_retired_model(slot);
     s_slot_ver[slot] = (amaran_version_t){0};
+    memset(&s_nanlite[slot], 0, sizeof(s_nanlite[slot]));
+    s_nl_full_state[slot] = false;
     s_cfg.slot_paired[slot] = false;
     forget_godox_power(slot);
     s_cfg.slot_addr[slot] = 0;
@@ -1844,7 +2201,9 @@ esp_err_t amaran_mesh_unpair_slot(uint8_t slot) {
     if (s_bt_ready && old_addr >= 0x0002) {
         esp_ble_mesh_provisioner_delete_node_with_addr(old_addr);
     }
-    return save_cfg_nvs();
+    esp_err_t err = save_cfg_nvs();
+    if (was_nl_uart) nanlite_gatt_sync_slots();
+    return err;
 }
 
 esp_err_t amaran_mesh_unpair_all(void) {
@@ -1852,6 +2211,8 @@ esp_err_t amaran_mesh_unpair_all(void) {
         uint16_t old_addr = s_cfg.slot_addr[i];
         remember_retired_model(i);
         s_slot_ver[i] = (amaran_version_t){0};
+        memset(&s_nanlite[i], 0, sizeof(s_nanlite[i]));
+        s_nl_full_state[i] = false;
         s_cfg.slot_paired[i] = false;
         forget_godox_power(i);
         s_cfg.slot_addr[i] = 0;
@@ -1860,11 +2221,14 @@ esp_err_t amaran_mesh_unpair_all(void) {
             esp_ble_mesh_provisioner_delete_node_with_addr(old_addr);
         }
     }
-    return save_cfg_nvs();
+    esp_err_t err = save_cfg_nvs();
+    nanlite_gatt_sync_slots();
+    return err;
 }
 
 esp_err_t amaran_mesh_clear_keys(void) {
     init_default_standalone_cfg();
+    nanlite_gatt_sync_slots();
     if (s_bt_ready) {
         esp_ble_mesh_provisioner_set_primary_elem_addr(s_cfg.node_addr);
         sync_provisioner_keys_now();
@@ -1893,6 +2257,7 @@ esp_err_t amaran_mesh_scan_start(void) {
     unlock_state();
 
     // Also start normal BLE scan callback so we pick up human-readable BLE Local Names
+    nanlite_gatt_set_paused(true);
     esp_ble_mesh_ble_scan_param_t sp = { .duration = 0 }; // 0 = continuous until stop
     esp_err_t err = already_scanning ? ESP_OK : start_name_scan(&sp);
     ESP_LOGI(TAG, "BLE Mesh unprovisioned scan STARTED (ble_name_scan=%s)", esp_err_to_name(err));
@@ -1907,6 +2272,7 @@ esp_err_t amaran_mesh_scan_stop(void) {
     if (s_bt_ready) {
         stop_name_scan();
     }
+    nanlite_gatt_set_paused(false);
     ESP_LOGI(TAG, "BLE Mesh unprovisioned scan STOPPED");
     return ESP_OK;
 }
@@ -1936,27 +2302,42 @@ static amaran_model_t retired_amaran_model_locked(const uint8_t addr[6]) {
 static void identify_scan_locked(amaran_scan_dev_t *dev) {
     amaran_model_t model = AMARAN_UNKNOWN;
     const godox_model_t *paired_godox = NULL;
+    const nanlite_model_t *paired_nanlite = NULL;
+    bool paired_is_nl = false;
     bool valid = memcmp(dev->addr, (uint8_t[6]){0}, 6) != 0;
     for (int i = 0; valid && i < AMARAN_SLOT_COUNT; ++i) {
         if (s_cfg.slot_paired[i] && !memcmp(s_cfg.slot_mac[i], dev->addr, 6)) {
-            model = amaran_mesh_model(i);
-            paired_godox = godox_saved(s_cfg.slot_kind[i]);
-            dev->paired = !dev->bearer;
+            if (is_nanlite_slot((uint8_t)i)) {
+                paired_is_nl = true;
+                paired_nanlite = nanlite_model_by_id(amaran_mesh_nanlite_model((uint8_t)i));
+                dev->paired = true;
+            } else {
+                model = amaran_mesh_model(i);
+                paired_godox = godox_saved(s_cfg.slot_kind[i]);
+                dev->paired = !dev->bearer;
+            }
             break;
         }
     }
     if (dev->uuid_model != AMARAN_UNKNOWN) {
         model = dev->uuid_model;
-    } else if (model == AMARAN_UNKNOWN && valid) {
+    } else if (model == AMARAN_UNKNOWN && valid && !paired_is_nl) {
         model = retired_amaran_model_locked(dev->addr);
     }
     const godox_model_t *saved = paired_godox ? paired_godox : godox_lookup(dev->manual_radio);
-    if (!saved && valid && ml100bi_index(dev->addr) >= 0)
+    if (!saved && valid && !paired_is_nl && ml100bi_index(dev->addr) >= 0)
         saved = godox_lookup(GODOX_ML100BI); // honour existing ML100Bi confirmations
-    dev->identity = fixture_identify_report(dev->name, dev->radio, saved, model);
+    const nanlite_model_t *saved_nl = paired_nanlite ? paired_nanlite :
+                                      (dev->manual_nanlite ? nanlite_model_by_id(dev->manual_nanlite) : NULL);
+    dev->identity = fixture_identify_ble(dev->name, dev->radio, saved, model,
+                                         dev->nanlite_uart_svc, dev->feasy_svc, saved_nl);
+    if (dev->identity.brand == BRAND_NANLITE &&
+        (dev->bearer == FIXTURE_BEARER_PB_ADV || dev->bearer == FIXTURE_BEARER_PB_GATT)) {
+        dev->identity.nanlite_transport = NANLITE_TRANSPORT_MESH;
+    }
     if (dev->sidus_report && dev->identity.brand == BRAND_UNKNOWN)
         dev->identity.brand = BRAND_SIDUS;
-    if (dev->sidus_report && dev->identity.brand == BRAND_GODOX)
+    if (dev->sidus_report && (dev->identity.brand == BRAND_GODOX || dev->identity.brand == BRAND_NANLITE))
         dev->identity = (fixture_identity_t){.brand = BRAND_CONFLICT};
     if ((!paired_godox && dev->identity.brand == BRAND_GODOX) || dev->identity.brand == BRAND_CONFLICT)
         dev->paired = false;
@@ -1975,6 +2356,36 @@ esp_err_t mesh_choose_godox(const uint8_t addr[6], uint8_t radio) {
             d->manual_radio = radio;
             err = ESP_OK;
         }
+        break;
+    }
+    unlock_state();
+    return err;
+}
+
+esp_err_t mesh_choose_nanlite(const uint8_t addr[6], uint8_t model_id) {
+    if (!addr || model_id == NANLITE_MODEL_UNKNOWN || model_id >= NANLITE_MODEL_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    lock_state();
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    for (int i = 0; i < AMARAN_SCAN_MAX_DEVS && s_scanning; ++i) {
+        amaran_scan_dev_t *d = &s_scan_list[i];
+        if (!d->used || memcmp(d->addr, addr, 6) || now_ms() - d->last_seen_ms > 20000) continue;
+        identify_scan_locked(d);
+        if (d->paired || d->identity.brand != BRAND_NANLITE || !d->identity.can_confirm) {
+            unlock_state();
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+        d->manual_nanlite = model_id;
+        err = ESP_OK;
+        break;
+    }
+    for (int i = 0; i < NAME_CACHE_MAX && s_scanning; ++i) {
+        ble_name_entry_t *e = &s_name_cache[i];
+        if (!e->used || memcmp(e->addr, addr, 6) || now_ms() - e->seen > 20000) continue;
+        if (!nanlite_is_brand_name(e->name) || e->radio || e->sidus_report) continue;
+        e->manual_nanlite = model_id;
+        err = ESP_OK;
         break;
     }
     unlock_state();
@@ -2110,10 +2521,15 @@ int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count) {
             if (!memcmp(out[j].addr, e->addr, 6)) duplicate = true;
         if (duplicate) continue;
         amaran_scan_dev_t *d = &out[count];
-        *d = (amaran_scan_dev_t){.used = true, .last_seen_ms = e->seen, .rssi = e->rssi};
+        *d = (amaran_scan_dev_t){.used = true, .last_seen_ms = e->seen, .rssi = e->rssi,
+                                 .addr_type = e->addr_type};
         memcpy(d->addr, e->addr, 6);
         apply_scan_info(d, e);
         identify_scan_locked(d);
+        if (d->identity.brand == BRAND_NANLITE &&
+            d->identity.nanlite_transport == NANLITE_TRANSPORT_UART && !d->paired) {
+            d->bearer = FIXTURE_BEARER_BLE_UART;
+        }
         if (godox_proxy_fresh(now, e->proxy_seen, e->report_seen))
             d->proxy_addr = e->reported_addr;
         d->can_restore = !d->paired &&
@@ -2182,7 +2598,8 @@ static esp_err_t start_pairing_device(int slot, amaran_scan_dev_t *dev) {
         set_pair_state(AMARAN_PAIR_FAILED, "已达最大 10 台设备上限，请先移除旧设备");
         return ESP_ERR_NO_MEM;
     }
-    if (s_cfg.slot_paired[slot] && memcmp(s_cfg.slot_mac[slot], dev->addr, 6)) {
+    if ((dev->identity.brand == BRAND_NANLITE && (!s_nl_bound || dev->paired || s_cfg.slot_paired[slot])) ||
+        is_nanlite_slot(slot) || (s_cfg.slot_paired[slot] && memcmp(s_cfg.slot_mac[slot], dev->addr, 6))) {
         unlock_state();
         return ESP_ERR_INVALID_STATE;
     }
@@ -2190,17 +2607,34 @@ static esp_err_t start_pairing_device(int slot, amaran_scan_dev_t *dev) {
 
     memset(&s_pair, 0, sizeof(s_pair));
     s_pair.godox = dev->identity.godox;
-    s_pair.amaran_model = dev->uuid_model != AMARAN_UNKNOWN ? dev->uuid_model : amaran_identify(dev->name);
+    s_pair.nanlite_mesh = (dev->identity.brand == BRAND_NANLITE);
+    s_pair.nanlite_manual = dev->identity.manual;
+    s_pair.nanlite_model = dev->identity.nanlite ? (uint8_t)dev->identity.nanlite->id : dev->manual_nanlite;
+    s_pair.addr_type = dev->addr_type;
+    s_pair.amaran_model = s_pair.nanlite_mesh ? AMARAN_UNKNOWN :
+                          (dev->uuid_model != AMARAN_UNKNOWN ? dev->uuid_model : amaran_identify(dev->name));
     s_pair.state         = AMARAN_PAIR_PROVISIONING;
     s_pair.target_slot   = slot;
     s_pair.assigned_addr = target_addr;
     memcpy(s_pair.uuid, dev->uuid, sizeof(dev->uuid));
     memcpy(s_pair.addr, dev->addr, sizeof(dev->addr));
-    s_pair.detected_kind = s_pair.amaran_model != AMARAN_UNKNOWN
-                               ? amaran_profile(s_pair.amaran_model)->kind
-                               : AMARAN_KIND_UNKNOWN;
+    s_pair.detected_kind = s_pair.nanlite_mesh
+                               ? nanlite_model_by_id(s_pair.nanlite_model)->profile.kind
+                               : s_pair.amaran_model != AMARAN_UNKNOWN
+                                     ? amaran_profile(s_pair.amaran_model)->kind
+                                     : AMARAN_KIND_UNKNOWN;
     snprintf(s_pair.ble_name, sizeof(s_pair.ble_name), "%s", dev->name);
-    if (s_pair.godox) {
+    if (s_pair.nanlite_mesh) {
+        const nanlite_model_t *nlm = nanlite_model_by_id(s_pair.nanlite_model);
+        if (nlm->id != NANLITE_MODEL_UNKNOWN) {
+            snprintf(s_pair.device_label, sizeof(s_pair.device_label), "Nanlite %s", nlm->profile.name);
+        } else if (dev->name[0]) {
+            snprintf(s_pair.device_label, sizeof(s_pair.device_label), "%s", dev->name);
+        } else {
+            snprintf(s_pair.device_label, sizeof(s_pair.device_label), "Nanlite %02X%02X",
+                     dev->addr[4], dev->addr[5]);
+        }
+    } else if (s_pair.godox) {
         snprintf(s_pair.device_label, sizeof(s_pair.device_label), "Godox %s", s_pair.godox->profile.name);
     } else if (s_pair.amaran_model != AMARAN_UNKNOWN) {
         snprintf(s_pair.device_label, sizeof(s_pair.device_label), "amaran %s",
@@ -2245,8 +2679,42 @@ static esp_err_t start_pairing_device(int slot, amaran_scan_dev_t *dev) {
     return err;
 }
 
+static esp_err_t pair_uart(int slot, const amaran_scan_dev_t *d) {
+    if (!s_scanning || d->paired || d->identity.brand != BRAND_NANLITE ||
+        d->bearer != FIXTURE_BEARER_BLE_UART || !fixture_can_pair(d->identity, d->bearer, d->uuid))
+        return ESP_ERR_NOT_SUPPORTED;
+    if (slot == PAIR_SLOT_AUTO) slot = select_pair_slot(d);
+    if (slot < 0) return ESP_ERR_NO_MEM;
+    uint8_t mid = d->identity.nanlite ? d->identity.nanlite->id : NANLITE_MODEL_UNKNOWN;
+    esp_err_t err = save_nanlite_slot(slot, NANLITE_TRANSPORT_UART, mid, 0, d->addr,
+                                      d->addr_type, d->name, d->identity.manual);
+    if (err != ESP_OK) {
+        if (err != ESP_ERR_INVALID_STATE)
+            set_pair_state(AMARAN_PAIR_FAILED, err == ESP_ERR_NO_MEM ? "BLE UART 已达上限" : UI_SCAN_SAVE_ERROR);
+        return err;
+    }
+    lock_state();
+    memset(&s_pair, 0, sizeof(s_pair));
+    s_pair.target_slot = slot;
+    s_pair.detected_kind = nanlite_model_by_id(mid)->profile.kind;
+    snprintf(s_pair.device_label, sizeof(s_pair.device_label), "%s", s_cfg.slot_name[slot]);
+    s_caps_pending = true;
+    unlock_state();
+    set_pair_state(AMARAN_PAIR_DONE, "已保存 BLE 灯具，关闭扫描后验证连接");
+    return ESP_OK;
+}
+
+esp_err_t amaran_mesh_pair_nanlite_uart(const uint8_t mac[6]) {
+    if (!mac) return ESP_ERR_INVALID_ARG;
+    amaran_scan_dev_t list[AMARAN_SCAN_MAX_DEVS];
+    int count = amaran_mesh_get_scan_list(list, AMARAN_SCAN_MAX_DEVS);
+    for (int i = 0; i < count; ++i)
+        if (!memcmp(list[i].addr, mac, 6)) return pair_uart(PAIR_SLOT_AUTO, &list[i]);
+    return ESP_ERR_NOT_FOUND;
+}
+
 esp_err_t amaran_mesh_pair_auto_by_uuid(const uint8_t uuid[AMARAN_SCAN_UUID_LEN]) {
-    if (!uuid) return ESP_ERR_INVALID_ARG;
+    if (!uuid || !memcmp(uuid, (uint8_t[16]){0}, 16)) return ESP_ERR_INVALID_ARG;
     if (!s_provisioned) return ESP_ERR_INVALID_STATE;
 
     amaran_scan_dev_t list[AMARAN_SCAN_MAX_DEVS];
@@ -2263,6 +2731,7 @@ static esp_err_t pair_scanned_index(int slot, int scan_idx) {
     amaran_scan_dev_t list[AMARAN_SCAN_MAX_DEVS];
     int count = amaran_mesh_get_scan_list(list, AMARAN_SCAN_MAX_DEVS);
     if (scan_idx < 0 || scan_idx >= count) return ESP_ERR_NOT_FOUND;
+    if (list[scan_idx].bearer == FIXTURE_BEARER_BLE_UART) return pair_uart(slot, &list[scan_idx]);
     return start_pairing_device(slot, &list[scan_idx]);
 }
 
@@ -2320,8 +2789,31 @@ static esp_err_t send_access(uint16_t dst, uint32_t opcode, uint8_t *payload, si
 }
 
 static esp_err_t send_telink_raw(uint16_t dst, uint8_t *payload, size_t len) {
-    if (godox_node(dst)) return ESP_ERR_NOT_SUPPORTED;
+    if (godox_node(dst) || nanlite_mesh_slot(dst) >= 0) return ESP_ERR_NOT_SUPPORTED;
     return send_access(dst, AMARAN_TELINK_OPCODE, payload, len);
+}
+
+static esp_err_t send_nanlite_mesh(uint16_t dst, uint8_t frame[NANLITE_MESH_FRAME_SIZE]) {
+    int slot = nanlite_mesh_slot(dst);
+    if (!s_bt_ready || !s_provisioned || !s_nl_bound || !frame || slot < 0) return ESP_ERR_INVALID_STATE;
+    nanlite_mesh_format_set(frame, s_nl_full_state[slot]);
+    esp_ble_mesh_msg_ctx_t ctx = {
+        .net_idx  = NET_KEY_INDEX,
+        .app_idx  = NANLITE_APP_KEY_INDEX,
+        .addr     = dst,
+        .send_ttl = 5,
+    };
+    esp_err_t err = esp_ble_mesh_client_model_send_msg(
+        &s_vnd_models[1], &ctx, NANLITE_OP,
+        NANLITE_MESH_FRAME_SIZE, frame, 0, false, ROLE_PROVISIONER);
+    if (err == ESP_OK) {
+        s_tx_count++;
+        maybe_bump_seq_nvs();
+    } else {
+        s_tx_err_count++;
+        ESP_LOGW(TAG, "send_nanlite_mesh dst=0x%04X err=%s", dst, esp_err_to_name(err));
+    }
+    return err;
 }
 
 static esp_err_t send_godox(uint16_t dst, uint8_t frame[GODOX_FRAME_SIZE]) {
@@ -2467,6 +2959,9 @@ static void restore_fixture_task(void) {
 }
 
 esp_err_t amaran_mesh_send_onoff(uint16_t dst, bool on) {
+    // No independent power bit. Callers restoring output must supply the saved level.
+    if (nanlite_mesh_slot(dst) >= 0)
+        return on ? ESP_ERR_NOT_SUPPORTED : amaran_mesh_send_brightness(dst, 0);
     if (godox_node(dst)) {
         uint8_t frame[GODOX_FRAME_SIZE];
         godox_power(on, frame);
@@ -2480,8 +2975,13 @@ esp_err_t amaran_mesh_send_onoff(uint16_t dst, bool on) {
 }
 
 esp_err_t amaran_mesh_send_brightness(uint16_t dst, uint8_t pct) {
-    uint8_t p[10];
     if (pct > 100) pct = 100;
+    if (nanlite_mesh_slot(dst) >= 0) {
+        uint8_t frame[NANLITE_MESH_FRAME_SIZE];
+        nanlite_mesh_brightness(++s_nanlite_roll, pct, frame);
+        return send_nanlite_mesh(dst, frame);
+    }
+    uint8_t p[10];
     amaran_telink_brightness((uint16_t)pct * 10, p);
     esp_err_t err = send_telink_raw(dst, p, sizeof(p));
     amaran_mesh_schedule_refresh();
@@ -2489,6 +2989,27 @@ esp_err_t amaran_mesh_send_brightness(uint16_t dst, uint8_t pct) {
 }
 
 esp_err_t amaran_mesh_send_cct(uint16_t dst, uint16_t kelvin, uint8_t pct, int gm_neg100_pos100) {
+    int nl_slot = nanlite_mesh_slot(dst);
+    if (nl_slot >= 0) {
+        const amaran_profile_t *prof = &nanlite_model_by_id(amaran_mesh_nanlite_model((uint8_t)nl_slot))->profile;
+        uint8_t frame[NANLITE_MESH_FRAME_SIZE];
+        esp_err_t err = ESP_OK;
+        if (s_nl_full_state[nl_slot] && prof->kind == AMARAN_KIND_RGB_CCT) {
+            nanlite_mesh_mode(++s_nanlite_roll, false, frame);
+            err = send_nanlite_mesh(dst, frame);
+        }
+        nanlite_mesh_brightness(++s_nanlite_roll, pct, frame);
+        if (err == ESP_OK) err = send_nanlite_mesh(dst, frame);
+        if (err == ESP_OK && prof->kind != AMARAN_KIND_UNKNOWN && prof->max_k > prof->min_k) {
+            nanlite_mesh_cct(++s_nanlite_roll, prof, kelvin, frame);
+            err = send_nanlite_mesh(dst, frame);
+        }
+        if (err == ESP_OK && !s_nl_full_state[nl_slot] && nanlite_gm_limit(prof, NANLITE_TRANSPORT_MESH) > 0) {
+            nanlite_mesh_gm(++s_nanlite_roll, prof, gm_neg100_pos100, frame);
+            err = send_nanlite_mesh(dst, frame);
+        }
+        return err;
+    }
     int slot = godox_slot(dst);
     if (slot >= 0) {
         uint8_t frame[GODOX_FRAME_SIZE];
@@ -2506,6 +3027,28 @@ esp_err_t amaran_mesh_send_cct(uint16_t dst, uint16_t kelvin, uint8_t pct, int g
 }
 
 esp_err_t amaran_mesh_send_hsi(uint16_t dst, uint16_t hue_deg, uint8_t sat_pct, uint8_t pct) {
+    int nl_slot = nanlite_mesh_slot(dst);
+    if (nl_slot >= 0) {
+        const amaran_profile_t *prof = &nanlite_model_by_id(amaran_mesh_nanlite_model((uint8_t)nl_slot))->profile;
+        if (prof->kind != AMARAN_KIND_RGB_CCT) return ESP_ERR_NOT_SUPPORTED;
+        uint8_t frame[NANLITE_MESH_FRAME_SIZE];
+        esp_err_t err = ESP_OK;
+        if (s_nl_full_state[nl_slot]) {
+            nanlite_mesh_mode(++s_nanlite_roll, true, frame);
+            err = send_nanlite_mesh(dst, frame);
+        }
+        nanlite_mesh_brightness(++s_nanlite_roll, pct, frame);
+        if (err == ESP_OK) err = send_nanlite_mesh(dst, frame);
+        if (err == ESP_OK) {
+            nanlite_mesh_hue(++s_nanlite_roll, hue_deg, frame);
+            err = send_nanlite_mesh(dst, frame);
+        }
+        if (err == ESP_OK) {
+            nanlite_mesh_sat(++s_nanlite_roll, sat_pct, frame);
+            err = send_nanlite_mesh(dst, frame);
+        }
+        return err;
+    }
     int slot = godox_slot(dst);
     if (slot >= 0) {
         const godox_model_t *gd = godox_saved(s_cfg.slot_kind[slot]);
@@ -2525,13 +3068,33 @@ esp_err_t amaran_mesh_send_hsi(uint16_t dst, uint16_t hue_deg, uint8_t sat_pct, 
 }
 
 esp_err_t amaran_mesh_send_version_req(uint16_t dst) {
-    if (godox_node(dst)) return ESP_ERR_NOT_SUPPORTED;
+    if (godox_node(dst) || nanlite_mesh_slot(dst) >= 0) return ESP_ERR_NOT_SUPPORTED;
     uint8_t p[10];
     amaran_telink_version_request(p);
     return send_telink_raw(dst, p, sizeof(p));
 }
 
 esp_err_t amaran_mesh_send_status_req(uint16_t dst) {
+    int nl_slot = nanlite_mesh_slot(dst);
+    if (nl_slot >= 0) {
+        uint8_t frame[NANLITE_MESH_FRAME_SIZE];
+        int slot = nl_slot;
+        nanlite_mesh_query_state(++s_nanlite_roll, frame);
+        esp_err_t err = send_nanlite_mesh(dst, frame);
+        if (s_nl_full_state[slot] || err != ESP_OK) return err;
+        const amaran_profile_t *p = &nanlite_model_by_id(amaran_mesh_nanlite_model(slot))->profile;
+        uint8_t opt = NANLITE_OPT_BRIGHTNESS;
+        if (p->kind != AMARAN_KIND_UNKNOWN && p->min_k < p->max_k) {
+            static const uint8_t opts[] = {NANLITE_OPT_BRIGHTNESS, NANLITE_OPT_CCT,
+                NANLITE_OPT_BRIGHTNESS, NANLITE_OPT_GM, NANLITE_OPT_BRIGHTNESS,
+                NANLITE_OPT_HUE, NANLITE_OPT_BRIGHTNESS, NANLITE_OPT_SAT};
+            opt = opts[s_nl_query_index[slot]++ % sizeof(opts)];
+            if ((opt == NANLITE_OPT_GM && p->gm == GM_NONE) ||
+                (opt >= NANLITE_OPT_HUE && p->kind != AMARAN_KIND_RGB_CCT)) opt = NANLITE_OPT_BRIGHTNESS;
+        }
+        nanlite_mesh_query(++s_nanlite_roll, opt, frame);
+        return send_nanlite_mesh(dst, frame);
+    }
     int slot = godox_slot(dst);
     if (slot >= 0) {
         uint8_t frame[GODOX_FRAME_SIZE];
@@ -2550,9 +3113,10 @@ void amaran_mesh_poll_all(void) {
     if (!s_provisioned) return;
     for (int i = 0; i < AMARAN_SLOT_COUNT; i++) {
         if (!s_cfg.slot_paired[i]) continue;
+        if (amaran_mesh_nanlite_transport((uint8_t)i) == NANLITE_TRANSPORT_UART) continue;
         uint16_t addr = s_cfg.slot_addr[i];
         if (addr >= 0x0002 && addr < 0x8000) {
-            if (!godox_saved(s_cfg.slot_kind[i]) && !s_slot_ver[i].valid) {
+            if (!godox_saved(s_cfg.slot_kind[i]) && !is_nanlite_slot((uint8_t)i) && !s_slot_ver[i].valid) {
                 amaran_mesh_send_version_req(addr);
                 vTaskDelay(pdMS_TO_TICKS(45));
             }

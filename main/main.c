@@ -8,6 +8,7 @@
 #include "freertos/task.h"
 
 #include "amaran_mesh.h"
+#include "nanlite_gatt.h"
 #include "board_config.h"
 #include "ch422g_io.h"
 #include "gt911_touch.h"
@@ -28,12 +29,9 @@ void app_main(void) {
     ESP_LOGI(TAG, "========================================================");
 
     // 2. Initialize NVS for scenes & Amaran Mesh keys persistence
-    esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ret = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(ret);
+    // Preserve pairings if a partition is full or belongs to a newer IDF.
+    // Recovery must never silently erase the controller's NVS partition.
+    ESP_ERROR_CHECK(nvs_flash_init());
 
     // 3. Init shared I2C bus + CH422G IO Expander (keeps USB_SEL=0!)
     i2c_master_bus_handle_t i2c_bus = NULL;
@@ -51,6 +49,10 @@ void app_main(void) {
     esp_err_t mesh_err = amaran_mesh_init(ble_driver_on_amaran_status);
     if (mesh_err != ESP_OK) {
         ESP_LOGW(TAG, "Amaran Mesh init returned %s (continuing UI)", esp_err_to_name(mesh_err));
+    }
+    esp_err_t nl_err = nanlite_gatt_init(ble_driver_on_nanlite_uart_status);
+    if (nl_err != ESP_OK) {
+        ESP_LOGW(TAG, "Nanlite GATT init returned %s (continuing UI)", esp_err_to_name(nl_err));
     }
     console_model_sync_amaran_cfg();
 
