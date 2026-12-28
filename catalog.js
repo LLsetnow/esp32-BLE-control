@@ -1,4 +1,52 @@
-// Model labels only; this is NOT a compatibility or protocol map. Amaran/Godox: firmware tables at ffbe357. Nanlite/NANLUX: model identification candidates, not guaranteed verified.
+// Catalog labels only, not a compatibility guarantee. Firmware profile names synchronized from main/nanlite.c (74f0b73).
+export const NANLITE_FIRMWARE_MODELS = Object.freeze([
+  "Evoke 150C",
+  "Evoke 600C",
+  "Evoke 900C",
+  "Evoke 1200",
+  "Evoke 1200B",
+  "Evoke 2400B",
+  "Evoke 5000B",
+  "PavoTube II 6C",
+  "PavoTube II 6CP",
+  "PavoTube II 6XR",
+  "PavoTube II 15C",
+  "PavoTube II 30C",
+  "PavoTube II 15X",
+  "PavoTube II 30X",
+  "PavoTube II 60X",
+  "PavoTube T8-7X",
+  "FC-60B",
+  "FC-120B",
+  "FC-120C",
+  "FC-300B",
+  "FC-500B",
+  "FC-500C",
+  "vela 150b",
+  "vela 150c",
+  "vela 300b",
+  "vela 300c",
+  "PavoSlim 60B",
+  "PavoSlim 60C",
+  "PavoSlim 60CL",
+  "PavoSlim 120B",
+  "PavoSlim 120C",
+  "PavoSlim 240B",
+  "PavoSlim 240C",
+  "PavoSlim 240CL",
+  "FS-150B",
+  "FS-200B",
+  "FS-300B",
+  "FS-300C",
+  "Forza 60B II",
+  "Forza 60C",
+  "Forza 300B II",
+  "Forza 500B II",
+  "Forza 720B",
+  "MixPanel 60",
+  "MixPanel 150",
+  "LitoLite 5C"
+]);
 export const CATALOG = {
   "Amaran 艾蒙拉": {
     "Ace": [
@@ -288,3 +336,15 @@ export const CATALOG = {
   },
   "其他 / 未知": {}
 };
+
+const catalogModels = new Set(Object.values(CATALOG).flatMap(brand => Object.values(brand).flat()));
+export const isKnownCatalogModel = model => catalogModels.has(model);
+export function modelEvidence(brand, model) {
+  if (!model || model === '其他 / 未知') return {status:'unknown',label:'请选择准确型号；未知型号不执行专有协议查询。'};
+  if (!['Nanlite 南光','NANLUX 南光专业影视'].includes(brand)) return {status:'catalog',label:'目录标签仅供诊断归类，不代表实际灯具兼容。'};
+  if (['PavoTube 15C','PavoTube 30C'].includes(model)) return {status:'legacy-no-direct-ble',label:'首代型号没有内置蓝牙；无法直接连接，外置发射盒未适配。'};
+  if (model === 'PavoTube II 6C') return {status:'documented-dual',label:'公开资料有 Mesh / BLE UART 两种路径；具体硬件需实测，UART 服务才触发一次只读亮度查询。'};
+  if (model === 'FS-300B') return {status:'documented-mesh',label:'有公开 Mesh 实现；本固件广播承载及专有鉴权仍待真机确认。'};
+  if (NANLITE_FIRMWARE_MODELS.includes(model)) return {status:'firmware-candidate',label:'固件已有候选控制配置，尚未实测；协议与控制能力不能由型号直接推定。'};
+  return {status:'survey-only',label:'仅供调查归类，当前固件未内置此型号配置。'};
+}
