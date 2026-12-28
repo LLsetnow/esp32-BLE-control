@@ -9,6 +9,7 @@ idf_component_register(
         "amaran_telink.c"
         "amaran_profile.c"
         "fixture_identity.c"
+        "godox.c"
         "amaran_mesh.c"
         "ble_mock_driver.c"
         "display_lvgl.c"

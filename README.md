@@ -1,6 +1,6 @@
 # ESP32 BLE 控灯台
 
-在微雪 ESP32-S3-Touch-LCD-4.3（800 × 480）上运行的触控灯光控制台。固件使用 ESP-IDF 和 LVGL，当前实机验证覆盖 Amaran Sidus BLE Mesh 配对与控灯。
+在微雪 ESP32-S3-Touch-LCD-4.3（800 × 480）上运行的触控灯光控制台。固件使用 ESP-IDF 和 LVGL，已用艾蒙拉 Sidus Mesh 和神牛 ML100Bi 验证配对与控灯。
 
 - 控灯页提供亮度、色温和独立电源控制。确认支持全彩的灯具可使用 HSI、色轮及绿/洋红偏移。
 - 推子台显示已配对灯具，提供独立推子和总控推子。设置页可扫描和配对灯具，并查看节点状态。
@@ -10,10 +10,26 @@
 
 点击「添加蓝牙新灯」查看附近的设备。扫描时控制板会请求蓝牙扫描响应，退出扫描后恢复常规 Mesh 监听。查看品牌无需重置灯具。
 
-- 艾蒙拉根据品牌、可识别的系列名称或本机保存的完整地址和型号显示。仅匹配 Sidus 广播特征时显示 Sidus Mesh。只有识别为艾蒙拉或 Sidus 且正在广播配网信息的设备可以发起配对。
-- 神牛 [ML100Bi](https://godox.com/product-a/LED/ML100Bi.html) 为双色温灯，范围 2800–6500 K。明确广播型号时自动显示。通用名称 `GD_LED` 只能确定品牌，请先核对灯具菜单中的 MAC Code，再点击「设为 ML100Bi」。控制板按完整 MAC 在本地 NVS 的 `ml100bi_v1` 中保存确认结果，重启后有效，「清除型号」可撤销。该操作不占配对槽位。
-- 神牛目前支持发现和型号显示，尚未接入配对、开关、亮度或色温控制。普通 Mesh 设备、品牌信息缺失或冲突的设备显示「品牌待确认」，无法进入 Sidus 配对。蓝牙地址前缀、Mesh 服务和 Telink 公司代码可能被多个品牌共用。
-- 串口调试可用 `MESH SCAN ON`、`MESH SCAN LIST`、`MESH SCAN OFF` 查看品牌、型号和配对条件，`MESH SLOTS` 查看本机已登记节点。不要公开含设备地址的日志。
+- 艾蒙拉根据品牌、可识别的系列名称或本机保存的完整地址和型号显示。仅匹配 Sidus 广播特征时显示 Sidus Mesh。普通 Mesh 设备、品牌缺失或冲突的设备不会直接进入配对流程。
+- 神牛优先按广播厂商数据识别型号。控制板比对完整蓝牙地址，再读取厂商数据偏移 6 的小端型号编码。只有通用名称 `GD_LED` 且缺失编码时，按机身 MAC Code 核对设备，用「设置型号」选择，再点「配对」。不认识的编码不会默认套用 ML100Bi。
+- 串口调试可用 `MESH SCAN ON`、`MESH SCAN LIST`、`MESH SCAN OFF` 查看品牌、型号、广播编码和配对条件，`MESH SLOTS` 查看本机已登记节点。不要公开含设备地址的日志。
+
+## 神牛常亮灯
+
+[型号表和协议实现](main/godox.c) 包含 89 款灯的 91 个广播编码。控制台最多保存 5 台灯具，两个品牌共用名额。神牛按节点单独发送 V2 指令，不订阅艾蒙拉群组。灯具必须处于可配网状态才能新配对。已有配对记录可沿用，无需重置。切换已有网络前请确认不再需要原控制器。
+
+| 示例型号 | 色温 | 绿 / 洋红偏移 | HSI 和色轮 |
+| --- | --- | --- | --- |
+| [ML100Bi](https://godox.com/product-a/LED/ML100Bi.html)、ML60IIBi、SL60IIBi、LA200Bi | 2800–6500 K | 无 | 无 |
+| [ML100R](https://www.godox.com/product-e/LED/ML100R.html)、LA200R、MS60R | 1800–10000 K | ±100 | 支持 |
+| TL60、TL120、TL180 | 2700–6500 K | 无 | 支持 |
+| TP2R、TP4R、TP8R | 2000–10000 K | ±50 | 支持 |
+| SL300R（005D / 00A3） | 2500–10000 K / 1800–10000 K | ±50 / ±100 | 支持 |
+
+- 双色温与全彩共用开关、亮度和色温控制。全彩支持 HSI、色轮，按型号开放绿洋红微调。暂未接入神牛 FX、分区和闪光灯引闪。
+- 神牛开关使用 `FE`，色温和亮度同帧使用 `F0`，HSI 使用 `F1`。灯具用 `A0` / `A1` 分别回报缓存。回包不含可靠的开关标记，界面按控制板最近发出的开关显示，重启后默认显示关闭。通过灯体按键切换电源可能与界面不一致。在线状态仍取决于灯具回包。
+- 原有配网与场景数据格式保留。槽位的 `slot_kind` 值 0–2 沿用艾蒙拉定义，3 兼容早期 ML100Bi，神牛新记录使用广播编码加 3。旧版 ML100Bi 手动确认仅在没有型号广播时作为备选。重新扫描会取消尚未配对的临时选型。
+- **实机验证**覆盖 ML100Bi（0066）的配网、绑定、开关、亮度、2800–6500 K、推子、状态读取和控制板重启。其余型号依据[公开型号资料](https://github.com/binary-person/ha-godox-mesh/blob/11002dd7e6474a132f2260f3e4abd2574878f327/docs/consolidated/models/models.md)和[神牛协议资料](https://github.com/SegulaLabs/ha-godox-ble-mesh/blob/main/docs/HOW-THIS-WORKS.md)实现并经过主机测试。各型号回报能力仍需实机验证。参见[第三方许可](THIRD_PARTY_NOTICES.md)。
 
 ## 艾蒙拉型号与调色范围
 
@@ -54,8 +70,10 @@
 在项目根目录运行型号识别、微调边界、在线状态、排序和 Telink 编解码测试。
 
 ```sh
-cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_fixture_identity.c main/fixture_identity.c main/amaran_profile.c -o /tmp/test_fixture_identity
+cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_fixture_identity.c main/fixture_identity.c main/godox.c main/amaran_profile.c -o /tmp/test_fixture_identity
 /tmp/test_fixture_identity
+cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_godox.c main/fixture_identity.c main/godox.c main/amaran_profile.c -o /tmp/test_godox
+/tmp/test_godox
 cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_amaran.c main/amaran_profile.c main/amaran_telink.c -o /tmp/test_amaran
 /tmp/test_amaran
 cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_slider_steps.c main/amaran_profile.c -o /tmp/test_slider_steps

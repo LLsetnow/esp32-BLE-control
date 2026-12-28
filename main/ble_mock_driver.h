@@ -7,6 +7,7 @@
 
 typedef enum {
     BLE_CMD_FIXTURE_UPDATE = 0,
+    BLE_CMD_POWER,
     BLE_CMD_MASTER_SYNC,
     BLE_CMD_BLACKOUT,
     BLE_CMD_SCENE_APPLY,
@@ -20,6 +21,7 @@ void ble_mock_driver_start(void);
 
 // Throttle window: 60ms coalescing when throttle_slot >= 0; immediate when throttle_slot < 0
 void ble_mock_emit_fixture(const fixture_t *f, const char *action_desc, int throttle_slot);
+void ble_emit_power(const fixture_t *f);
 void ble_mock_emit_master(uint8_t master_dimmer, bool immediate);
 void ble_mock_emit_blackout(bool active);
 void ble_mock_emit_scene_apply(const scene_t *sc);

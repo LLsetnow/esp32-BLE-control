@@ -1,6 +1,7 @@
 #include "fixture_model.h"
 #include "ui_text.h"
 #include "amaran_mesh.h"
+#include "godox.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -45,17 +46,30 @@ const gel_swatch_t k_gel_swatches[GEL_COUNT] = {
     {"翠绿",   145, 90, 0x19D969},
 };
 
+const amaran_profile_t *fixture_profile(const fixture_t *f) {
+    const godox_model_t *gd = godox_saved(f->godox_kind);
+    return gd ? &gd->profile : amaran_profile(f->model);
+}
+
 amaran_gm_scale_t fixture_gm_scale(const fixture_t *f) {
+    if (f->proto == PROTO_GODOX_MESH) return fixture_profile(f)->gm;
     if (f->type != FIXTURE_TYPE_RGB_CCT) return GM_NONE;
-    return f->model ? amaran_profile(f->model)->gm : GM_STEPS;
+    return f->model ? fixture_profile(f)->gm : GM_STEPS;
 }
 
 void fixture_limit_color(fixture_t *f) {
     if (f->type == FIXTURE_TYPE_FLASH) return;
-    f->cct = amaran_limit_cct(amaran_profile(f->model), f->cct);
+    if (f->proto == PROTO_GODOX_MESH && f->mode == LIGHT_MODE_FX) f->mode = LIGHT_MODE_CCT;
+    f->cct = amaran_limit_cct(fixture_profile(f), f->cct);
     if (f->type != FIXTURE_TYPE_RGB_CCT &&
         (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL)) {
         f->mode = LIGHT_MODE_CCT;
+    }
+    if (f->proto == PROTO_GODOX_MESH) {
+        int limit = godox_gm_limit(fixture_profile(f));
+        if (f->gm < -limit) f->gm = -limit;
+        if (f->gm > limit) f->gm = limit;
+        return;
     }
     // Keep scenes in their original -100..100 units. Telink carries 21 steps.
     int gm = fixture_gm_scale(f) == GM_NONE ? 0 : f->gm;
@@ -242,7 +256,7 @@ uint8_t fixture_get_effective_intensity(const fixture_t *f) {
 uint32_t cct_to_rgb24(uint16_t cct) {
     // Illustrative white-point preview, shared with the temperature track.
     static const struct { int k, r, g, b; } stops[] = {
-        {2300, 255, 137, 38}, {3200, 255, 185, 110}, {4500, 255, 228, 181},
+        {1800, 255, 99, 0}, {2300, 255, 137, 38}, {3200, 255, 185, 110}, {4500, 255, 228, 181},
         {5600, 244, 248, 255}, {7500, 206, 230, 255}, {10000, 161, 202, 255},
     };
     unsigned i = 1;
@@ -319,8 +333,8 @@ uint32_t snapshot_get_color24(const fixture_t *base, const fixture_snapshot_t *s
     if (base->type == FIXTURE_TYPE_RGB_CCT && (snap->mode == LIGHT_MODE_HSI || snap->mode == LIGHT_MODE_WHEEL)) {
         return hsv_to_rgb24(snap->hue, snap->sat, 100);
     }
-    if (snap->mode == LIGHT_MODE_FX) return 0xA855F7;
-    return cct_to_rgb24(amaran_limit_cct(amaran_profile(base->model), snap->cct ? snap->cct : 5600));
+    if (base->proto != PROTO_GODOX_MESH && snap->mode == LIGHT_MODE_FX) return 0xA855F7;
+    return cct_to_rgb24(amaran_limit_cct(fixture_profile(base), snap->cct ? snap->cct : 5600));
 }
 
 void fixture_get_summary(const fixture_t *f, bool online, char *buf, size_t buf_len) {
@@ -441,7 +455,14 @@ void console_model_sync_amaran_cfg(void) {
     for (int i = 0; i < AMARAN_SLOT_COUNT && i < FIXTURE_COUNT; i++) {
         fixture_t *f = &g_console.fixtures[i];
         bool is_paired = cfg->slot_paired[i] && (cfg->slot_addr[i] >= 0x0002);
-        if (!is_paired || f->mesh_addr != cfg->slot_addr[i]) {
+        bool gd = is_paired && godox_saved(cfg->slot_kind[i]);
+        f->godox_kind = gd ? cfg->slot_kind[i] : 0;
+        if (!is_paired || f->mesh_addr != cfg->slot_addr[i] || gd != (f->proto == PROTO_GODOX_MESH)) {
+            if (gd) {
+                f->on = false;
+                f->intensity = 1;
+                f->cct = 5600;
+            }
             f->connected = false;
             f->last_seen_ms = 0;
             f->rssi = 0;
@@ -450,11 +471,11 @@ void console_model_sync_amaran_cfg(void) {
         f->model = amaran_mesh_model(i);
         if (is_paired) {
             if (first_paired < 0) first_paired = i;
-            f->proto = PROTO_AMARAN_MESH;
-            strcpy(f->brand, "艾蒙拉");
+            f->proto = gd ? PROTO_GODOX_MESH : PROTO_AMARAN_MESH;
+            strcpy(f->brand, gd ? "Godox" : "艾蒙拉");
             strcpy(f->proto_label, "Mesh");
-            const amaran_profile_t *profile = amaran_profile(f->model);
-            switch (f->model ? profile->kind : cfg->slot_kind[i]) {
+            const amaran_profile_t *profile = fixture_profile(f);
+            switch ((gd || f->model) ? profile->kind : cfg->slot_kind[i]) {
             case AMARAN_KIND_RGB_CCT:  f->type = FIXTURE_TYPE_RGB_CCT; break;
             case AMARAN_KIND_BI_COLOR: f->type = FIXTURE_TYPE_BI_COLOR; break;
             default:                   f->type = FIXTURE_TYPE_UNKNOWN; break;
@@ -482,7 +503,7 @@ void console_model_sync_amaran_cfg(void) {
 int console_model_find_by_mesh_addr(uint16_t mesh_addr) {
     if (mesh_addr < 0x0002) return -1;
     for (int i = 0; i < FIXTURE_COUNT; i++) {
-        if (g_console.fixtures[i].proto == PROTO_AMARAN_MESH &&
+        if (fixture_uses_mesh(&g_console.fixtures[i]) &&
             g_console.fixtures[i].paired &&
             g_console.fixtures[i].mesh_addr == mesh_addr) {
             return i;

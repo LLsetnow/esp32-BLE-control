@@ -25,6 +25,8 @@ typedef enum {
     GM_NONE,
     GM_STEPS,    // -10..10
     GM_TENTHS,   // -1.0..1.0
+    GM_RANGE_50,
+    GM_RANGE_100,
 } amaran_gm_scale_t;
 
 typedef struct {

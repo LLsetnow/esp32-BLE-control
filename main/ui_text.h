@@ -25,8 +25,9 @@
 #define UI_FLASH_HINT_TTL "TTL 自动测光补偿 (-3.0 ~ +3.0 EV)"
 #define UI_FLASH_HINT_MULTI "Multi 频闪模式 (点击 +/- 调节频率)"
 
+#define UI_MESH_POLLED       "已发送 Mesh 状态轮询"
 #define UI_SCAN_TITLE        "扫描蓝牙灯具"
-#define UI_SCAN_HINT         "艾蒙拉支持配对与控制。神牛暂未支持控制，请按灯具 MAC 确认型号。"
+#define UI_SCAN_HINT         "支持艾蒙拉和神牛常亮灯。请按灯具 MAC 确认型号后配对。"
 #define UI_SCAN_COUNT        "扫描中 · 已发现 %d 台设备"
 #define UI_SCAN_EMPTY        "正在扫描附近蓝牙灯具..."
 #define UI_SCAN_READY        "请开启灯具蓝牙"
@@ -41,6 +42,5 @@
 #define UI_SCAN_PAIRED       "已配对"
 #define UI_SCAN_KNOWN        "已识别"
 #define UI_SCAN_WAIT         "待确认"
-#define UI_SCAN_SET_ML       "设为 ML100Bi"
-#define UI_SCAN_CLEAR_ML     "清除型号"
+#define UI_SCAN_RGB          "%s · %s · 全彩 %uK - %uK"
 #define UI_SCAN_PAIR_ERROR   "启动配对失败，请重新扫描"
