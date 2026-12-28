@@ -38,4 +38,3 @@ typedef struct {
 amaran_model_t amaran_identify(const char *name);
 const amaran_profile_t *amaran_profile(amaran_model_t model);
 uint16_t amaran_limit_cct(const amaran_profile_t *profile, uint16_t kelvin);
-uint16_t amaran_cct_preset(const amaran_profile_t *profile, unsigned index);

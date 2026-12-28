@@ -17,14 +17,28 @@
 | [Ace 25x](https://help.amarancreators.com/en/amaran-ace-25x/menu-options)、[COB 60x](https://www.microgamma.com/PDF/aputure/amaran-60x-manualEN.pdf#page=11)、[COB 60x S](https://help.amarancreators.com/en/amaran-60xs/photometrics-technical-specifications) | 2700–6500 K | 隐藏 | 隐藏 |
 
 - 只收到 Mesh 功能列表或 HSI 回包时，固件只能确认部分控制能力。名称为空、出现多个冲突型号或仅有 120c 时，不推断具体型号。未识别时沿用 2700–6500 K，点击「设置型号」即可指定。手动选择优先，单独保存在 NVS 的 `models_v1` 中，解除配对时清除。
-- 色温滑块按 100 K 调节，首尾快捷键对应机型上下限。切换型号、调用场景和发送前都会限制输出范围，超出型号范围的回报不会覆盖当前色温。G/M 保留原场景存储格式，界面换算到灯具的刻度。色条仅用于预览。
+- 色温可拖动粗调，也可用加减键逐档调整。每档 100 K，避免设置灯具无法回读的中间值。切换型号、调用场景和发送前都会限制输出范围，超出型号范围的回报不会覆盖当前色温。G/M 保留原场景存储格式，界面换算到灯具的刻度。色条仅用于预览。
 - 串口 `STATE` 返回当前灯的 `model`、`manual`、`min_k`、`max_k`。空型号表示待确认，`manual=1` 表示手动指定。
 
-在项目根目录运行型号识别、边界和 Telink 编解码测试。
+## 微调
+
+横向滑块左减右加，推子台的每个通道和总控在推子下方各有一对按钮。点按调一档，长按连续调节，到上下限停止。
+
+| 控制项 | 单次步长 |
+| --- | --- |
+| 亮度、饱和度、造型灯、推子、总控、屏幕背光 | 1 个百分点 |
+| 色温 | 100 K |
+| 色相 | 1° |
+| G/M | 1 档，150c 和 300c 显示为 0.1 |
+| 特效速度、闪光功率 | 1 档 |
+
+在项目根目录运行型号识别、微调边界和 Telink 编解码测试。
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_amaran.c main/amaran_profile.c main/amaran_telink.c -o /tmp/test_amaran
 /tmp/test_amaran
+cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_slider_steps.c main/amaran_profile.c -o /tmp/test_slider_steps
+/tmp/test_slider_steps
 ```
 
 ## 构建与烧录

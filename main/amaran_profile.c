@@ -74,8 +74,3 @@ uint16_t amaran_limit_cct(const amaran_profile_t *p, uint16_t kelvin) {
     if (kelvin > p->max_k) return p->max_k;
     return kelvin;
 }
-
-uint16_t amaran_cct_preset(const amaran_profile_t *p, unsigned index) {
-    const uint16_t presets[] = {p->min_k, 3200, 4500, 5600, p->max_k};
-    return index < 5 ? amaran_limit_cct(p, presets[index]) : p->min_k;
-}
