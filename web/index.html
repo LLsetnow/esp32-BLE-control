@@ -6,12 +6,12 @@
   <meta name="color-scheme" content="dark">
   <meta name="description" content="多品牌控灯台：本地 BLE 与 ESP32 固件连接验证。">
   <title>BLE Lighting Lab · 连接验证台</title>
-  <link rel="stylesheet" href="styles.css?v=0.3.0">
+  <link rel="stylesheet" href="styles.css?v=0.4.0">
 </head>
 <body>
-<header class="top"><div class="shell header-row"><div class="brand"><span class="brand-symbol" aria-hidden="true">◈</span><span>BLE <strong>LIGHTING LAB</strong></span><span class="header-divider"></span><span class="muted small">多品牌控灯台</span></div><span class="badge"><i></i> LOCAL ONLY</span></div></header>
+<header class="top"><div class="shell header-row"><div class="brand"><span class="brand-symbol" aria-hidden="true">◈</span><span>BLE <strong>LIGHTING LAB</strong></span><span class="header-divider"></span><span class="muted small">多品牌控灯台</span></div><span class="badge"><i></i> PRIVATE REPORTS</span></div></header>
 <main class="shell">
-  <section class="hero"><div><div class="eyebrow"><span class="dot"></span> DEVICE DIAGNOSTICS / 01</div><h1>蓝牙连接验证台<span class="amber">.</span></h1><p>验证灯具连接、识别传输协议、定位通信故障。<br class="wide"> 先收集证据，再进行适配。</p></div><div class="version"><span>WEB BUILD</span><strong id="webVersion">0.3.0</strong><small>基于固件源码 <code id="baseCommit">--</code></small></div></section>
+  <section class="hero"><div><div class="eyebrow"><span class="dot"></span> DEVICE DIAGNOSTICS / 01</div><h1>蓝牙连接验证台<span class="amber">.</span></h1><p>验证灯具连接、识别传输协议、定位通信故障。<br class="wide"> 先收集证据，再进行适配。</p></div><div class="version"><span>WEB BUILD</span><strong id="webVersion">0.4.0</strong><small>基于固件源码 <code id="baseCommit">--</code></small></div></section>
   <div class="notice" id="browserNotice" role="status">正在检查浏览器能力…</div>
   <nav class="mode-tabs" aria-label="诊断模式"><button type="button" class="mode active" id="bleTab" aria-pressed="true"><span>01</span><b>网页直连灯具</b><small>Web Bluetooth · 无需 ESP32</small></button><button type="button" class="mode" id="serialTab" aria-pressed="false"><span>02</span><b>实际固件验证</b><small>Web Serial · USB 开发板</small></button></nav>
   <div class="workspace">
@@ -41,10 +41,10 @@
         <p class="footnote">扫描只用于发现；不会自动配对任何灯具。已配对灯具在线状态仅以固件返回为准。南光 Mesh / BLE-UART 属实验性支持，尚未真机验证。</p>
       </div>
     </section>
-    <aside><section class="side-card"><div class="section-kicker">SESSION</div><h3>诊断报告</h3><p>将测试结果交给开发者，不上传设备名称、MAC、Mesh 密钥或原始串口日志。</p><label for="brand">厂商</label><select id="brand"><option value="">请选择厂商</option></select><label for="series">系列</label><select id="series" disabled><option value="">请先选择厂商</option></select><label for="fixtureModel">灯具型号</label><select id="fixtureModel" disabled><option value="">请先选择系列</option></select><label for="model">型号补充（其他 / 未知）</label><input id="model" maxlength="64" placeholder="例如其他精确型号或硬件版本"><small id="modelEvidence" role="status">型号由测试者声明，仅用于归类。</small><label for="notes">故障描述（可选）</label><textarea id="notes" maxlength="500" rows="3" placeholder="例如灯具已开机，网页无法连接"></textarea><button id="export" class="secondary full">导出脱敏 JSON <span>↓</span></button><button id="clear" class="plain full">清除本次诊断记录</button><small>报告生成在本地，由你自行决定是否分享。请勿在描述中填写姓名、设备地址或密钥。</small></section>
+    <aside><section class="side-card"><div class="section-kicker">SESSION</div><h3>诊断报告</h3><p>主动上传脱敏测试结果，帮助开发者改进连接协议。报告不会公开展示。</p><label for="brand">厂商</label><select id="brand"><option value="">请选择厂商</option></select><label for="series">系列</label><select id="series" disabled><option value="">请先选择厂商</option></select><label for="fixtureModel">灯具型号</label><select id="fixtureModel" disabled><option value="">请先选择系列</option></select><label for="model">型号补充（其他 / 未知）</label><input id="model" maxlength="64" placeholder="例如其他精确型号或硬件版本"><small id="modelEvidence" role="status">型号由测试者声明，仅用于归类。</small><label for="notes">故障描述（可选）</label><textarea id="notes" maxlength="500" rows="3" placeholder="例如灯具已开机，网页无法连接"></textarea><label class="upload-consent"><input type="checkbox" id="uploadConsent"> 同意将本次脱敏诊断报告及自填描述上传至开发者服务器，用于故障排查。</label><button id="upload" class="primary full" disabled>上传诊断报告 <span>↑</span></button><div class="notice compact upload-result" id="uploadResult" role="status" hidden></div><button id="export" class="secondary full">下载本地备份 JSON <span>↓</span></button><button id="clear" class="plain full">清除本次诊断记录</button><small>报告仅在明确同意并点击上传后，报告才发送到开发者的阿里云服务器，最多保留 90 天；不会公开展示。请勿填写姓名、设备地址、联系方式或密钥。</small></section>
     <section class="side-card log-card"><div class="result-head"><div><span class="section-kicker">ACTIVITY</span><h3>诊断时间线</h3></div><span class="pill green">本地</span></div><ol id="log" class="timeline" aria-live="polite"><li><time>--:--:--</time><span>等待连接</span></li></ol></section></aside>
   </div>
-  <footer><span>ESP32 BLE CONTROL · CONNECTION VERIFIER</span><span>非官方灯具工具 / 无服务端 / 用户主动授权</span></footer>
+  <footer><span>ESP32 BLE CONTROL · CONNECTION VERIFIER</span><span>非官方灯具工具 / HTTPS 私有报告接收 / 用户主动授权</span></footer>
 </main>
-<script type="module" src="app.js?v=0.3.0"></script>
+<script type="module" src="app.js?v=0.4.0"></script>
 </body></html>

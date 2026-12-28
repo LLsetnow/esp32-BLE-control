@@ -1,10 +1,10 @@
-import {WEB_VERSION,BASE_COMMIT,SERVICES,SERVICE_IDS,COMMANDS,classify,parseFirmwareLine,makeReport,uartReadBrightness,validateBrightnessResponse,hex} from './diagnostics.js?v=0.3.0';
-import {CATALOG,modelEvidence} from './catalog.js?v=0.3.0';
+import {WEB_VERSION,BASE_COMMIT,SERVICES,SERVICE_IDS,COMMANDS,classify,parseFirmwareLine,makeReport,uartReadBrightness,validateBrightnessResponse,hex} from './diagnostics.js?v=0.4.0';
+import {CATALOG,modelEvidence} from './catalog.js?v=0.4.0';
 const $=id=>document.getElementById(id);
 function fillSelect(el,options,placeholder){el.replaceChildren();el.add(new Option(placeholder,''));for(const v of options)el.add(new Option(v,v));el.disabled=!options.length}
 function updateModelEvidence(){text('modelEvidence',modelEvidence($('brand').value,$('fixtureModel').value).label)}
 function initCatalog(){fillSelect($('brand'),Object.keys(CATALOG),'请选择厂商');$('brand').addEventListener('change',()=>{const series=Object.keys(CATALOG[$('brand').value]||{});fillSelect($('series'),[...series,'其他 / 未知'],'请选择系列');fillSelect($('fixtureModel'),[],'请先选择系列');updateModelEvidence()});$('series').addEventListener('change',()=>{const models=CATALOG[$('brand').value]?.[$('series').value]||[];fillSelect($('fixtureModel'),[...models,'其他 / 未知'],'请选择型号');updateModelEvidence()});$('fixtureModel').addEventListener('change',updateModelEvidence);updateModelEvidence()}
-const ui={mode:'ble',bleBusy:false,serialBusy:false,serialScan:false};
+const ui={mode:'ble',bleBusy:false,serialBusy:false,serialScan:false,uploadBusy:false};
 let ble={},fw={},device=null,server=null,port=null,reader=null,writer=null,readTask=null,serialBuffer='',serialClosing=false,scanGeneration=0;
 const environment={secure:window.isSecureContext,bluetooth:!!navigator.bluetooth,serial:!!navigator.serial};
 const now=()=>new Date().toLocaleTimeString('zh-CN',{hour12:false});
@@ -16,7 +16,7 @@ function pill(id,label,type=''){const el=$(id);el.textContent=label;el.className
 function log(msg,failed=false){const li=document.createElement('li');if(failed)li.className='failure';const time=document.createElement('time');time.textContent=now();const span=document.createElement('span');span.textContent=msg;li.append(time,span);$('log').prepend(li);while($('log').children.length>60)$('log').lastElementChild.remove()}
 function step(id,state){$(id).className=state}
 function capabilities(){const e=$('browserNotice');const available=[];if(environment.bluetooth)available.push('Web Bluetooth');if(environment.serial)available.push('Web Serial');if(!environment.secure){e.textContent='当前页面不是安全上下文。请通过 HTTPS 或 localhost 打开。';return}e.textContent=available.length?'浏览器能力：'+available.join(' / ')+' 可用；实际访问仍需选择设备授权。':'当前浏览器不支持 Web Bluetooth / Web Serial，请用桌面 Chrome 或 Edge 打开。';if(available.length)e.classList.add('good')}
-function buttons(){$('choose').disabled=!environment.secure||!environment.bluetooth||ui.bleBusy||!!ble.connected;$('disconnect').disabled=!device;$('serialConnect').disabled=!environment.secure||!environment.serial||ui.serialBusy||!!port;$('serialDisconnect').disabled=!port||serialClosing;document.querySelectorAll('.serial-action').forEach(b=>b.disabled=!fw.opened||ui.serialBusy||ui.serialScan);$('clear').disabled=!!device||!!port||ui.bleBusy||ui.serialBusy}
+function buttons(){$('choose').disabled=!environment.secure||!environment.bluetooth||ui.bleBusy||!!ble.connected;$('disconnect').disabled=!device;$('serialConnect').disabled=!environment.secure||!environment.serial||ui.serialBusy||!!port;$('serialDisconnect').disabled=!port||serialClosing;document.querySelectorAll('.serial-action').forEach(b=>b.disabled=!fw.opened||ui.serialBusy||ui.serialScan);$('clear').disabled=!!device||!!port||ui.bleBusy||ui.serialBusy||ui.uploadBusy;$('upload').disabled=ui.uploadBusy||ui.bleBusy||ui.serialBusy||ui.serialScan||!$('uploadConsent').checked}
 function mode(m){ui.mode=m;for(const [key,el] of [['ble','bleTab'],['serial','serialTab']]){$(el).classList.toggle('active',key===m);$(el).setAttribute('aria-pressed',key===m?'true':'false');$(key+'Panel').hidden=key!==m}}
 function cell(row,str,cls){const td=document.createElement('td');td.textContent=str;if(cls)td.className=cls;row.append(td);return td}
 function emptyBody(id,cols,msg){const tr=document.createElement('tr');const td=cell(tr,msg,'empty');td.colSpan=cols;$(id).replaceChildren(tr)}
@@ -130,9 +130,22 @@ async function scanSerial(){if(!fw.opened||ui.serialBusy||ui.serialScan)return;c
  finally{if(generation===scanGeneration){try{if(writer)await sendSerial('MESH SCAN OFF')}catch{log('未能确认扫描停止，请在板上退出扫描',true)}ui.serialScan=false;buttons()}}
 }
 function getReport(){return makeReport({ble,firmware:fw,brand:$('brand').value,series:$('series').value,fixtureModel:$('fixtureModel').value,model:$('model').value,notes:$('notes').value,firmwareLabel:$('firmwareLabel').value,environment})}
+async function uploadReport(){
+ if(ui.uploadBusy||!$('uploadConsent').checked)return;
+ const report=getReport();
+ ui.uploadBusy=true;buttons();const result=$('uploadResult');result.hidden=false;result.textContent='正在通过 HTTPS 上传脱敏报告…';
+ const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),15000);
+ try{
+  const resp=await fetch('/api/reports',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'omit',cache:'no-store',body:JSON.stringify({consent:true,report}),signal:controller.signal});
+  if(!resp.ok)throw new Error(resp.status===429?'上传频率过高，请稍后重试。':resp.status===400?'报告格式无效，请重新诊断。':resp.status===413?'报告超出大小限制。':'服务器暂时无法保存，请重试或下载本地备份。');
+  const data=await resp.json();if(!data.ok||!/^[-a-f0-9]{36}$/.test(data.id))throw new Error('未收到有效的上传回执，请下载本地备份。');
+  result.textContent='上传成功。报告编号：'+data.id;result.classList.add('good');$('uploadConsent').checked=false;log('诊断报告已上传，编号 '+data.id);
+ }catch(e){result.textContent=e.name==='AbortError'?'上传超时，服务器可能已收到；请稍后再试或保留本地备份。':(e.message||'上传失败。');result.classList.remove('good');log('报告上传未确认',true)}
+ finally{clearTimeout(timeout);ui.uploadBusy=false;buttons()}
+}
 function exportReport(){const blob=new Blob([JSON.stringify(getReport(),null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='ble-lighting-diagnostic-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);log('诊断报告已导出（未上传）')}
-$('bleTab').addEventListener('click',()=>mode('ble'));$('serialTab').addEventListener('click',()=>mode('serial'));$('choose').addEventListener('click',chooseBle);$('disconnect').addEventListener('click',closeBle);$('serialConnect').addEventListener('click',openSerial);$('serialDisconnect').addEventListener('click',closeSerial);$('serialState').addEventListener('click',()=>oneCommand('STATE'));$('serialMesh').addEventListener('click',()=>oneCommand('MESH STATUS'));$('serialList').addEventListener('click',()=>oneCommand('MESH SCAN LIST'));$('serialScan').addEventListener('click',scanSerial);$('export').addEventListener('click',exportReport);
-$('clear').addEventListener('click',()=>{if(device||port)return;clearBle();clearFw();$('brand').value='';fillSelect($('series'),[],'请先选择厂商');fillSelect($('fixtureModel'),[],'请先选择系列');$('model').value='';updateModelEvidence();$('notes').value='';$('firmwareLabel').value='';$('log').replaceChildren();log('已清除本次诊断记录');buttons()});
+$('bleTab').addEventListener('click',()=>mode('ble'));$('serialTab').addEventListener('click',()=>mode('serial'));$('choose').addEventListener('click',chooseBle);$('disconnect').addEventListener('click',closeBle);$('serialConnect').addEventListener('click',openSerial);$('serialDisconnect').addEventListener('click',closeSerial);$('serialState').addEventListener('click',()=>oneCommand('STATE'));$('serialMesh').addEventListener('click',()=>oneCommand('MESH STATUS'));$('serialList').addEventListener('click',()=>oneCommand('MESH SCAN LIST'));$('serialScan').addEventListener('click',scanSerial);$('export').addEventListener('click',exportReport);$('upload').addEventListener('click',uploadReport);$('uploadConsent').addEventListener('change',buttons);
+$('clear').addEventListener('click',()=>{if(device||port)return;clearBle();clearFw();$('brand').value='';fillSelect($('series'),[],'请先选择厂商');fillSelect($('fixtureModel'),[],'请先选择系列');$('model').value='';updateModelEvidence();$('notes').value='';$('firmwareLabel').value='';$('uploadConsent').checked=false;$('uploadResult').hidden=true;$('log').replaceChildren();log('已清除本次诊断记录');buttons()});
 if(navigator.serial)navigator.serial.addEventListener('disconnect',e=>{if(e.target===port||e.port===port){log('开发板连接断开',true);void closeSerial()}});
 window.addEventListener('pagehide',()=>{try{if(device?.gatt?.connected)device.gatt.disconnect()}catch{}});
 text('webVersion',WEB_VERSION);text('baseCommit',BASE_COMMIT.slice(0,7));initCatalog();clearBle();clearFw();capabilities();buttons();log('诊断台已就绪');

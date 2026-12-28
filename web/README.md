@@ -10,7 +10,7 @@
 python3 -m http.server 8787 --bind 127.0.0.1 --directory web
 ```
 
-在桌面 Chrome 或 Edge 打开 <http://localhost:8787>。实际硬件测试需要浏览器提供 Web Bluetooth / Web Serial 支持，并由用户主动选择设备。公开部署时应使用 HTTPS；静态服务即可，无需数据库。已使用 GitHub Pages 部署；没有公开上传服务。
+在桌面 Chrome 或 Edge 打开 <http://localhost:8787>。实际硬件测试需要浏览器提供 Web Bluetooth / Web Serial 支持，并由用户主动选择设备。公开部署时应使用 HTTPS；静态服务即可，无需数据库。生产站点迁移到自有 HTTPS 服务器；本地静态预览不包含上传 API。
 
 ## 模式 A：网页直连灯具
 
@@ -27,7 +27,7 @@ python3 -m http.server 8787 --bind 127.0.0.1 --directory web
 ## 报告与测试范围
 
 - 自动生成报告采用字段白名单，不自动包含 MAC、蓝牙设备名、节点地址、Mesh 密钥、原始串口日志或原始 GATT 值。
-- 型号/故障描述由测试者选择填写，分享前仍请自行核对。报告本地下载，不自动上传。
+- 型号/故障描述由测试者选择填写，分享前仍请自行核对。报告可经明确同意上传到私有服务器或下载本地备份；不会自动上传。
 - 网页的 source_base_commit 为开发基线，不表示连接到的开发板固件版本；后者由测试者填写。
 - 两个模式的测试结果独立。连接成功、扫描有灯具、协议候选、实际用厂商指令控灯成功是不同阶段。尚未提供厂商控制命令、Mesh 配网、远程房间或 WASM 协议移植；新增控灯测试时，应从原生 C 核心编译 WASM，并在 CI 中做逐字节报文一致性与实际固件验证。
 - 本站的公开资料只用来识别服务候选；同型号固件/硬件版本仍可能不同。
@@ -58,3 +58,20 @@ node web/tests/browser-smoke.cjs
 以固件提交 `74f0b73` 的 `main/nanlite.c` 和 `main/debug_bridge.c` 为基线，目录中的 46 个 Nanlite/NANLUX 固件候选配置和调查专用型号均有明确的证据状态。PavoTube II 6C 的两种协议与 FS-300B 的公开 Mesh 记录不等于本固件通过实物验收；首代 15C/30C 没有内置蓝牙。
 
 报告 schema 3 保留旧版字段，增添型号证据状态、固件 STATE 的白名单传输类型、已知目录型号与配置范围，以及 SCAN_DEV 的 BLE-UART 承载、网络归类和可恢复标志。未知设备名称、MAC、节点地址、密钥仍然不会自动导出。网站不通过网页重现专有 Mesh 配网鉴权；仅支持原先明确授权的 6C UART 只读查询以及实际固件扫描。没有南光真机测试。
+
+
+## v0.4.0 私有诊断报告接收
+
+前端仍然只在本地完成蓝牙诊断。测试者可在诊断结束后勾选知情同意，再点击「上传诊断报告」，通过同源 HTTPS POST `/api/reports` 发送报告并得到唯一编号；失败时可下载本地 JSON。报告不会发布到 GitHub，也没有公开读取接口。
+
+服务器实现见 `server/report_server.py`：请求体最大 64 KiB，校验同源、用户同意与 schema 3；服务器独立执行字段白名单和常见联系方式/地址脱敏，只允许明确的只读亮度查询帧，不记录原始日志、密钥或蓝牙地址。自由文本无法保证完全匿名，所以请勿填入个人信息。SQLite 存放于站点根目录之外，只允许服务账户读取。Nginx 对公开提交限流，保留期 90 天（每日清理），最多 10,000 条记录；无外部数据库订阅。
+
+部署模板见 `server/nginx.conf` 和 systemd 单元。服务器管理员通过 SSH 查看报告：
+```sh
+sudo -u blecontrol python3 /srv/blecontrol/report_server.py list
+sudo -u blecontrol python3 /srv/blecontrol/report_server.py export <报告编号>
+# 仅在管理员需要时导出全部报告（请勿提交进公有仓库）
+sudo -u blecontrol python3 /srv/blecontrol/report_server.py export
+```
+
+后端测试：`python3 -m unittest discover -s web/server -v`；静态前端测试：`npm --prefix web test`。

@@ -1,0 +1,28 @@
+[Unit]
+Description=BLE Lighting Lab private report ingestion
+After=network.target
+
+[Service]
+Type=simple
+User=blecontrol
+Group=blecontrol
+WorkingDirectory=/srv/blecontrol
+Environment=BLE_REPORT_ORIGIN=https://blecontrol.akai.ink
+Environment=BLE_REPORT_DB=/var/lib/blecontrol/reports.sqlite3
+ExecStart=/usr/bin/python3 /srv/blecontrol/report_server.py serve
+Restart=on-failure
+RestartSec=3
+StateDirectory=blecontrol
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=160M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Remove expired BLE diagnostics
+[Service]
+Type=oneshot
+User=blecontrol
+Group=blecontrol
+Environment=BLE_REPORT_DB=/var/lib/blecontrol/reports.sqlite3
+ExecStart=/usr/bin/python3 /srv/blecontrol/report_server.py purge
+StateDirectory=blecontrol
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

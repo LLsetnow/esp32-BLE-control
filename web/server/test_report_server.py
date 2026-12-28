@@ -1,0 +1,36 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import report_server as server
+
+def payload():
+    return {"consent":True,"report":{"schema":3,"diagnostic_mode":"deep","web_version":"0.4.0","created_at":"2026-12-28T12:00:00Z","environment":{"secure":True},
+    "browser_ble":{"selected":True,"name":"PRIVATE_NAME","probe_results":[{"kind":"uart_brightness","status":"ok","tx_hex":"fa550011010601010100000000016b0d0a","raw":"KEY"}]},
+    "firmware_serial":{"scan_devices":[{"index":0,"model":"PavoTube II 6C","bearer":"BLE-UART","mac":"AA:BB:CC:DD:EE:FF"}]},"notes":"foo@example.com, 13800000000, AA:BB:CC:DD:EE:FF","raw":"SECRET"}}
+
+class IngestionTests(unittest.TestCase):
+    def test_consent_required(self):
+        with self.assertRaises(ValueError):server.validate({"consent":False,"report":payload()["report"]})
+    def test_no_private_fields(self):
+        out=json.dumps(server.validate(payload()))
+        for secret in ("PRIVATE_NAME","KEY","foo@example.com","13800000000","AA:BB:CC:DD:EE:FF","SECRET"): self.assertNotIn(secret,out)
+        self.assertIn("BLE-UART",out)
+    def test_arbitrary_hex_rejected(self):
+        p=payload();p["report"]["browser_ble"]["probe_results"][0]["tx_hex"]="a"*32
+        with self.assertRaises(ValueError): server.validate(p)
+    def test_schema_and_empty_rejected(self):
+        p=payload();p["report"]["schema"]=99
+        with self.assertRaises(ValueError):server.validate(p)
+        p=payload();p["report"]["browser_ble"]["selected"]=False;p["report"]["notes"]=""
+        with self.assertRaises(ValueError):server.validate(p)
+    def test_storage_private_and_cap(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(server,"DB",Path(d)/"reports.sqlite3"),patch.object(server,"MAX_REPORTS",1):
+            rid=server.store(server.validate(payload()))
+            self.assertEqual(len(rid),36)
+            with server.connect_db() as con:self.assertEqual(con.execute("SELECT count(*) FROM reports").fetchone()[0],1)
+            self.assertEqual(os.stat(server.DB).st_mode&0o777,0o600)
+            with self.assertRaises(OverflowError):server.store(server.validate(payload()))
+if __name__=="__main__":unittest.main()

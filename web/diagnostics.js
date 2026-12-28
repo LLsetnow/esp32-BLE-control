@@ -1,5 +1,5 @@
-import { CATALOG, isKnownCatalogModel, modelEvidence } from './catalog.js?v=0.3.0';
-export const WEB_VERSION = '0.3.0';
+import { CATALOG, isKnownCatalogModel, modelEvidence } from './catalog.js?v=0.4.0';
+export const WEB_VERSION = '0.4.0';
 export const BASE_COMMIT = '74f0b73364935a7013425aa1ff028c6d7789ff1b';
 export const SERVICES = [
   { id: '00001827-0000-1000-8000-00805f9b34fb', name: 'Mesh Provisioning', kind: 'mesh' },
