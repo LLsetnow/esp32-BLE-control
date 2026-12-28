@@ -1,4 +1,4 @@
-export const WEB_VERSION = '0.1.0';
+export const WEB_VERSION = '0.2.0';
 export const BASE_COMMIT = 'ffbe3572e9b1132ea8d0776e26ded6c283d1c80b';
 export const SERVICES = [
   { id: '00001827-0000-1000-8000-00805f9b34fb', name: 'Mesh Provisioning', kind: 'mesh' },
@@ -52,18 +52,43 @@ export function parseFirmwareLine(line) {
 export function sanitizeText(text,max=500){
  return String(text??'').replace(/\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/gi,'[address redacted]').replace(/\b[0-9a-f]{32,}\b/gi,'[hex redacted]').replace(/[\r\n\t]+/g,' ').slice(0,max);
 }
-export function makeReport({ble, firmware, model='',notes='',firmwareLabel='',environment={},date=new Date()}) {
+export function makeReport({ble, firmware, brand='',series='',fixtureModel='',model='',notes='',firmwareLabel='',environment={},date=new Date()}) {
   // Allow-list all fields: never include device IDs, names, raw logs, keys, node addresses,
   // arbitrary GATT read values or serial lines.
   const mapped=(ble?.services||[]).filter(s=>SERVICE_IDS.includes(s.id)).map(s=>({
     id:s.id,status:['found','unavailable','timeout'].includes(s.status)?s.status:'unavailable',
-    characteristics:(s.characteristics||[]).map(c=>({uuid:String(c.uuid).toLowerCase(),read:!!c.read,write:!!c.write,notify:!!c.notify})).filter(c=>/^[0-9a-f-]{36}$/.test(c.uuid))
+    elapsed_ms:Number.isFinite(s.elapsedMs)?Math.round(s.elapsedMs):null,characteristics:(s.characteristics||[]).map(c=>({uuid:String(c.uuid).toLowerCase(),read:!!c.read,write:!!c.write,notify:!!c.notify})).filter(c=>/^[0-9a-f-]{36}$/.test(c.uuid))
   }));
-  return {schema:1,web_version:WEB_VERSION,source_base_commit:BASE_COMMIT,created_at:date.toISOString(),
+  return {schema:2,diagnostic_mode:'deep',web_version:WEB_VERSION,source_base_commit:BASE_COMMIT,created_at:date.toISOString(),
     environment:{secure:!!environment.secure,web_bluetooth:!!environment.bluetooth,web_serial:!!environment.serial},
-    declared_model:sanitizeText(model,64),notes:sanitizeText(notes),firmware_label:sanitizeText(firmwareLabel,64),
-    browser_ble:{selected:!!ble?.selected,connected:!!ble?.connected,ever_connected:!!ble?.everConnected,connect_ms:Number.isFinite(ble?.connectMs)?Math.round(ble.connectMs):null,services:mapped,protocol:classify(mapped).kind,error:ble?.error?sanitizeText(ble.error,64):null},
-    firmware_serial:{opened:!!firmware?.opened,ever_opened:!!firmware?.everOpened,mesh:firmware?.mesh?numeric(firmware.mesh,['bt','cfg','prov','local','scan','tx','tx_err','rx','paired','online']):null,state:firmware?.state?numeric(firmware.state,['t_ms','frames','flips','reads','timeouts','vsync','psram_kb','sram_kb']):null,scan_count:Number.isFinite(firmware?.count)?firmware.count:null,scan_devices:(firmware?.devices||[]).map(d=>({index:d.index,brand:['amaran','sidus','godox','nanlite','unknown','conflict'].includes(d.brand)?d.brand:'unknown',bearer:['PB-ADV','PB-GATT','GATT','UART','-'].includes(d.bearer)?d.bearer:'-',rssi:Number.isFinite(d.rssi)?d.rssi:null,pairable:typeof d.pairable==='boolean'?d.pairable:null}))},
+    declared_brand:sanitizeText(brand,64),declared_series:sanitizeText(series,64),declared_model:sanitizeText(fixtureModel||model,64),model_detail:sanitizeText(model,64),notes:sanitizeText(notes),firmware_label:sanitizeText(firmwareLabel,64),
+    browser_ble:{selected:!!ble?.selected,connected:!!ble?.connected,ever_connected:!!ble?.everConnected,connect_ms:Number.isFinite(ble?.connectMs)?Math.round(ble.connectMs):null,services:mapped,protocol:classify(mapped).kind,probe_results:cleanProbes(ble?.probes),error:ble?.error?sanitizeText(ble.error,64):null},
+    firmware_serial:{opened:!!firmware?.opened,ever_opened:!!firmware?.everOpened,mesh:firmware?.mesh?numeric(firmware.mesh,['bt','cfg','prov','local','scan','tx','tx_err','rx','paired','online']):null,state:firmware?.state?numeric(firmware.state,['t_ms','frames','flips','reads','timeouts','vsync','psram_kb','sram_kb']):null,scan_count:Number.isFinite(firmware?.count)?firmware.count:null,events:cleanFirmwareEvents(firmware?.events),scan_devices:(firmware?.devices||[]).map(d=>({index:d.index,brand:['amaran','sidus','godox','nanlite','unknown','conflict'].includes(d.brand)?d.brand:'unknown',bearer:['PB-ADV','PB-GATT','GATT','UART','-'].includes(d.bearer)?d.bearer:'-',rssi:Number.isFinite(d.rssi)?d.rssi:null,pairable:typeof d.pairable==='boolean'?d.pairable:null}))},
     limitations:['Browser GATT connection is not proof of firmware or proprietary control.','Firmware discovery does not prove pairing or command success.','No raw logs, fixture names or identifiers exported automatically.']
   };
 }
+
+// Strict read-only Nanlite UART query (group 01 brightness, 8-byte payload).
+// Matches the public vmedea protocol and current C nanlite_uart_read_param layout.
+export function uartReadBrightness(seq) {
+  const frame=Uint8Array.from([0xfa,0x55,0,17,1,seq&255,1,1,1,0,0,0,0,0,0,13,10]);
+  const checksum=(frame.slice(0,13).reduce((a,b)=>a+b,1))&65535;
+  frame[13]=checksum>>8;frame[14]=checksum&255;return frame;
+}
+export const hex = bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+export function validateBrightnessResponse(bytes,seq){
+  const b=Uint8Array.from(bytes);
+  if(b.length!==17||b[0]!==0xfa||b[1]!==0x55||b[2]!==0||b[3]!==17||b[4]!==1||b[5]!==seq||b[6]!==2||b[7]!==1||b[8]!==1||b[15]!==13||b[16]!==10)return null;
+  if(((b.slice(0,13).reduce((a,v)=>a+v,1))&65535)!==((b[13]<<8)|b[14]))return null;
+  const value=(b[9]<<8)|b[10];if(value>100)return null;
+  // Channel/unknown fields omitted from export, only safe brightness value plus sequence.
+  return {brightness_pct:value,sequence:seq};
+}
+export function cleanProbes(probes=[]){return (probes||[]).filter(p=>['battery','uart_brightness','uart_feedback'].includes(p.kind)).slice(0,12).map(p=>{
+  const r={kind:p.kind,status:['ok','unavailable','timeout','error','skipped'].includes(p.status)?p.status:'error',elapsed_ms:Number.isFinite(p.elapsedMs)?Math.round(p.elapsedMs):null};
+  if(p.kind==='battery'&&Number.isInteger(p.value)&&p.value>=0&&p.value<=100)r.battery_percent=p.value;
+  if(p.kind==='uart_brightness'&&Number.isInteger(p.sequence)&&p.sequence>=0&&p.sequence<=255){r.sequence=p.sequence;r.tx_dispatched=!!p.sent;if(p.sent)r.tx_hex=hex(uartReadBrightness(p.sequence));if(Number.isInteger(p.brightness)&&p.brightness>=0&&p.brightness<=100)r.brightness_percent=p.brightness}
+  if(p.kind==='uart_feedback')r.notification_count=Math.max(0,Math.min(500,Number(p.count)||0));
+  return r;
+})}
+export function cleanFirmwareEvents(events=[]){return (events||[]).filter(e=>COMMANDS.includes(e.command)&&['sent','error','ok','timeout'].includes(e.status)).slice(-30).map(e=>({command:e.command,status:e.status,at_ms:Number.isFinite(e.atMs)?Math.round(e.atMs):null}))}
