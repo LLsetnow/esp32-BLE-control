@@ -1,5 +1,7 @@
 #include "ble_mock_driver.h"
 #include "amaran_mesh.h"
+#include "nanlite.h"
+#include "nanlite_gatt.h"
 #include "ui_console.h"
 
 #include <stdio.h>
@@ -61,6 +63,8 @@ static void send_mesh_fixture(const fixture_t *queued, const char *action, bool 
     // Ignore pending slider events if a different fixture/profile took over this slot.
     if (!current->paired || current->mesh_addr != queued->mesh_addr ||
         current->proto != queued->proto || current->godox_kind != queued->godox_kind ||
+        current->nanlite_model != queued->nanlite_model ||
+        (fixture_uses_nanlite(current) && memcmp(current->nanlite_mac, queued->nanlite_mac, 6)) ||
         current->model != queued->model || current->type != queued->type) return;
     fixture_t output = *queued;
     fixture_limit_color(&output);
@@ -73,6 +77,22 @@ static void send_mesh_fixture(const fixture_t *queued, const char *action, bool 
     uint8_t eff = fixture_get_effective_intensity(f);
     bool live = amaran_mesh_is_ready() && f->paired && (f->mesh_addr >= 0x0002);
     esp_err_t err = ESP_ERR_INVALID_STATE;
+
+    if (f->proto == PROTO_NANLITE_MESH) {
+        if (live && fixture_is_online_at(current, now_ms())) {
+            if (!f->on || g_console.blackout) {
+                err = amaran_mesh_send_brightness(f->mesh_addr, 0);
+            } else if (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL) {
+                err = amaran_mesh_send_hsi(f->mesh_addr, f->hue, f->sat, eff);
+            } else {
+                err = amaran_mesh_send_cct(f->mesh_addr, f->cct, eff, f->gm);
+            }
+        }
+        ESP_LOGI(TAG, "[NANLITE MESH %s] %s -> %s | OP:0xC1 DST:0x%04X PWR:%d INT:%u%% CCT:%uK GM:%d",
+                 live ? (err == ESP_OK ? "TX" : "ERR") : "SIM",
+                 f->name, action, f->mesh_addr, f->on ? 1 : 0, eff, f->cct, f->gm);
+        return;
+    }
 
     if (f->proto == PROTO_GODOX_MESH) {
         if (!live || !fixture_is_online_at(current, now_ms())) return;
@@ -116,6 +136,36 @@ static void send_mesh_fixture(const fixture_t *queued, const char *action, bool 
     }
 }
 
+static void send_nanlite_uart_fixture(const fixture_t *queued, const char *action, bool power) {
+    if (!queued || queued->id >= FIXTURE_COUNT) return;
+    const fixture_t *current = &g_console.fixtures[queued->id];
+    if (!current->paired || current->proto != PROTO_NANLITE_UART ||
+        current->nanlite_model != queued->nanlite_model ||
+        memcmp(current->nanlite_mac, queued->nanlite_mac, 6)) return;
+    fixture_t output = *queued;
+    fixture_limit_color(&output);
+    const fixture_t *f = &output;
+    s_last_local_tx_ms[f->id] = now_ms();
+
+    uint8_t eff = fixture_get_effective_intensity(f);
+    bool live = nanlite_gatt_is_connected(f->id);
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (live) {
+        if (!f->on || g_console.blackout) {
+            err = nanlite_gatt_send_power(f->id, false, 0);
+        } else if (power) {
+            err = nanlite_gatt_send_power(f->id, true, eff);
+        } else if (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL) {
+            err = nanlite_gatt_send_hsi(f->id, eff, f->hue, f->sat);
+        } else {
+            err = nanlite_gatt_send_cct(f->id, eff, f->cct, f->gm);
+        }
+    }
+    ESP_LOGI(TAG, "[NANLITE UART %s] %s -> %s | SLOT:%u PWR:%d INT:%u%% CCT:%uK GM:%d",
+             live ? (err == ESP_OK ? "TX" : "ERR") : "SIM",
+             f->name, action, f->id, f->on ? 1 : 0, eff, f->cct, f->gm);
+}
+
 static void dispatch_ble_msg(const ble_msg_t *m) {
     switch (m->type) {
     case BLE_CMD_POWER:
@@ -123,6 +173,8 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
         const fixture_t *f = &m->fixture;
         if (fixture_uses_mesh(f)) {
             send_mesh_fixture(f, m->action, m->type == BLE_CMD_POWER);
+        } else if (f->proto == PROTO_NANLITE_UART) {
+            send_nanlite_uart_fixture(f, m->action, m->type == BLE_CMD_POWER);
         } else if (f->proto == PROTO_BLE_GATT) {
             uint8_t eff = fixture_get_effective_intensity(f);
             ESP_LOGI(TAG, "[BLE GATT] %s -> %s | UUID:0xFFF1 PWR:%d INT:%u%% CCT:%uK",
@@ -139,11 +191,15 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
         break;
     }
     case BLE_CMD_MASTER_SYNC:
-        if (amaran_mesh_is_ready() && !g_console.blackout) {
+        if (!g_console.blackout) {
             for (int i = 0; i < FIXTURE_COUNT; i++) {
                 const fixture_t *f = &g_console.fixtures[i];
-                if (fixture_uses_mesh(f) && f->on && f->mesh_addr >= 0x0002 &&
-                    fixture_is_online_at(f, now_ms())) {
+                if (!f->paired || !f->on || !fixture_is_online_at(f, now_ms())) continue;
+                if (f->proto == PROTO_NANLITE_UART) {
+                    s_last_local_tx_ms[i] = now_ms();
+                    nanlite_gatt_send_brightness(f->id, fixture_get_effective_intensity(f));
+                    vTaskDelay(pdMS_TO_TICKS(15));
+                } else if (amaran_mesh_is_ready() && fixture_uses_mesh(f) && f->mesh_addr >= 0x0002) {
                     s_last_local_tx_ms[i] = now_ms();
                     if (f->proto == PROTO_GODOX_MESH)
                         send_godox_settings(f);
@@ -155,40 +211,53 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
         }
         ESP_LOGI(TAG, "[MASTER SYNC] Grand Master -> %u%%", m->master_dimmer);
         break;
-    case BLE_CMD_BLACKOUT:
-        if (amaran_mesh_is_ready()) {
-            int64_t t = now_ms();
-            for (int i = 0; i < AMARAN_SLOT_COUNT; i++) s_last_local_tx_ms[i] = t;
-            if (m->flag) {
+    case BLE_CMD_BLACKOUT: {
+        int64_t t = now_ms();
+        for (int i = 0; i < AMARAN_SLOT_COUNT; i++) s_last_local_tx_ms[i] = t;
+        if (m->flag) {
+            if (amaran_mesh_is_ready()) {
                 amaran_mesh_send_onoff(AMARAN_GROUP_ALL, false);
-                for (int i = 0; i < FIXTURE_COUNT; ++i) {
-                    const fixture_t *f = &g_console.fixtures[i];
-                    if (f->paired && f->proto == PROTO_GODOX_MESH)
-                        send_godox_power(f, false);
+            }
+            for (int i = 0; i < FIXTURE_COUNT; ++i) {
+                const fixture_t *f = &g_console.fixtures[i];
+                if (!f->paired) continue;
+                if (f->proto == PROTO_GODOX_MESH && amaran_mesh_is_ready()) {
+                    send_godox_power(f, false);
+                } else if (f->proto == PROTO_NANLITE_MESH && amaran_mesh_is_ready() && f->mesh_addr >= 0x0002) {
+                    amaran_mesh_send_brightness(f->mesh_addr, 0);
+                } else if (f->proto == PROTO_NANLITE_UART) {
+                    nanlite_gatt_send_power(f->id, false, 0);
                 }
-            } else {
-                for (int i = 0; i < FIXTURE_COUNT; i++) {
-                    const fixture_t *f = &g_console.fixtures[i];
-                    if (fixture_uses_mesh(f) && f->mesh_addr >= 0x0002) {
-                        if (f->proto == PROTO_GODOX_MESH)
-                            send_mesh_fixture(f, "场景同步", true);
-                        else
-                            amaran_mesh_send_onoff(f->mesh_addr, f->on);
-                        vTaskDelay(pdMS_TO_TICKS(25));
-                    }
+            }
+        } else {
+            for (int i = 0; i < FIXTURE_COUNT; i++) {
+                const fixture_t *f = &g_console.fixtures[i];
+                if (!f->paired) continue;
+                if (f->proto == PROTO_NANLITE_UART) {
+                    send_nanlite_uart_fixture(f, "解除熄灯", true);
+                    vTaskDelay(pdMS_TO_TICKS(25));
+                } else if (amaran_mesh_is_ready() && fixture_uses_mesh(f) && f->mesh_addr >= 0x0002) {
+                    if (f->proto == PROTO_GODOX_MESH || f->proto == PROTO_NANLITE_MESH)
+                        send_mesh_fixture(f, "场景同步", true);
+                    else
+                        amaran_mesh_send_onoff(f->mesh_addr, f->on);
+                    vTaskDelay(pdMS_TO_TICKS(25));
                 }
             }
         }
         ESP_LOGW(TAG, "[BROADCAST] %s", m->flag ? ">>> 全局 BLACKOUT 一键熄灯 <<<" : "解除 BLACKOUT，恢复输出");
         break;
+    }
     case BLE_CMD_SCENE_APPLY:
-        if (amaran_mesh_is_ready()) {
-            for (int i = 0; i < FIXTURE_COUNT; i++) {
-                const fixture_t *f = &g_console.fixtures[i];
-                if (fixture_uses_mesh(f) && f->mesh_addr >= 0x0002) {
-                    send_mesh_fixture(f, "场景同步", f->proto == PROTO_GODOX_MESH);
-                    vTaskDelay(pdMS_TO_TICKS(35));
-                }
+        for (int i = 0; i < FIXTURE_COUNT; i++) {
+            const fixture_t *f = &g_console.fixtures[i];
+            if (!f->paired) continue;
+            if (f->proto == PROTO_NANLITE_UART) {
+                send_nanlite_uart_fixture(f, "场景同步", false);
+                vTaskDelay(pdMS_TO_TICKS(35));
+            } else if (amaran_mesh_is_ready() && fixture_uses_mesh(f) && f->mesh_addr >= 0x0002) {
+                send_mesh_fixture(f, "场景同步", f->proto == PROTO_GODOX_MESH);
+                vTaskDelay(pdMS_TO_TICKS(35));
             }
         }
         ESP_LOGI(TAG, "[Scene Sync] 一键应用场景 [%s] (Master:%u%%) -> 同步 %d 台设备", m->action, m->master_dimmer, FIXTURE_COUNT);
@@ -203,8 +272,9 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
     }
     case BLE_CMD_RECONNECT_ALL:
         if (!m->flag) {
-            ESP_LOGI(TAG, "[BLE Scan] Polling Mesh nodes...");
+            ESP_LOGI(TAG, "[BLE Scan] Polling Mesh & Nanlite UART nodes...");
             amaran_mesh_poll_all();
+            nanlite_gatt_poll_all();
         } else {
             ESP_LOGI(TAG, "[BLE Scan] BLE 节点状态刷新完成");
         }
@@ -215,6 +285,27 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
     }
 }
 
+// A parameter read reports a cached value, not the active mode. Only the
+// complete Mesh state carries a mode. Preserve the previous level at zero.
+static void merge_nanlite(fixture_t *f, const amaran_status_t *st, uint8_t param) {
+    bool full = param == NANLITE_OPT_STATE;
+    if ((full || param == NANLITE_OPT_BRIGHTNESS) && !g_console.blackout && g_console.master_dimmer) {
+        uint8_t pct = (st->intensity + 5) / 10;
+        f->on = st->on;
+        if (pct && g_console.master_dimmer == 100) f->intensity = pct;
+    }
+    if (full && !st->is_hs) f->mode = LIGHT_MODE_CCT;
+    if (param == NANLITE_OPT_CCT || (full && !st->is_hs)) {
+        if (amaran_limit_cct(fixture_profile(f), st->cct_kelvin) == st->cct_kelvin) f->cct = st->cct_kelvin;
+    }
+    if (param == NANLITE_OPT_GM && fixture_gm_scale(f) != GM_NONE) f->gm = st->gm;
+    if (f->type == FIXTURE_TYPE_RGB_CCT) {
+        if (full && st->is_hs && f->mode != LIGHT_MODE_WHEEL) f->mode = LIGHT_MODE_HSI;
+        if (param == NANLITE_OPT_HUE || (full && st->is_hs)) f->hue = st->hue;
+        if (param == NANLITE_OPT_SAT || (full && st->is_hs)) f->sat = st->sat;
+    }
+}
+
 void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_status_t *st) {
     if (!st || !st->valid) return;
     int idx = console_model_find_by_mesh_addr(src_addr);
@@ -222,7 +313,7 @@ void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_st
 
     fixture_t *f = &g_console.fixtures[idx];
     const fixture_t before = *f;
-    if (st->is_hs && !f->model && f->type != FIXTURE_TYPE_RGB_CCT && amaran_mesh_confirm_color(f->id, src_addr)) {
+    if (!fixture_uses_nanlite(f) && st->is_hs && !f->model && f->type != FIXTURE_TYPE_RGB_CCT && amaran_mesh_confirm_color(f->id, src_addr)) {
         f->type = FIXTURE_TYPE_RGB_CCT;
     }
     int64_t t = now_ms();
@@ -232,24 +323,29 @@ void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_st
 
     // Outside local-edit grace window: mirror real fixture changes (physical knob / iPad app) into UI
     bool godox = f->proto == PROTO_GODOX_MESH;
+    bool nanlite_mesh = f->proto == PROTO_NANLITE_MESH;
     bool staged = godox && !f->on && s_godox_staged_addr[idx] == src_addr;
     if (!st->presence_only && !staged && t - s_last_local_tx_ms[idx] > LOCAL_GRACE_MS) {
-        // A0 carries brightness and temperature only, not the power flag.
-        if (!godox) f->on = st->on;
-        uint8_t pct = (uint8_t)((st->intensity + 5) / 10);
-        if (pct > 100) pct = 100;
-        if (!godox || g_console.master_dimmer == 100)
-            f->intensity = pct;
-        if (st->is_hs && f->type == FIXTURE_TYPE_RGB_CCT) {
-            if (f->mode != LIGHT_MODE_WHEEL) f->mode = LIGHT_MODE_HSI;
-            f->hue = st->hue;
-            f->sat = st->sat;
-        } else if (!st->is_hs) {
-            f->mode = LIGHT_MODE_CCT;
-            if (amaran_limit_cct(fixture_profile(f), st->cct_kelvin) == st->cct_kelvin) {
-                f->cct = st->cct_kelvin;
+        if (nanlite_mesh) {
+            merge_nanlite(f, st, st->command_type);
+        } else {
+            // A0 carries brightness and temperature only, not the power flag.
+            if (!godox) f->on = st->on;
+            uint8_t pct = (uint8_t)((st->intensity + 5) / 10);
+            if (pct > 100) pct = 100;
+            if (!godox || g_console.master_dimmer == 100)
+                f->intensity = pct;
+            if (st->is_hs && f->type == FIXTURE_TYPE_RGB_CCT) {
+                if (f->mode != LIGHT_MODE_WHEEL) f->mode = LIGHT_MODE_HSI;
+                f->hue = st->hue;
+                f->sat = st->sat;
+            } else if (!st->is_hs) {
+                f->mode = LIGHT_MODE_CCT;
+                if (amaran_limit_cct(fixture_profile(f), st->cct_kelvin) == st->cct_kelvin) {
+                    f->cct = st->cct_kelvin;
+                }
+                f->gm = fixture_gm_scale(f) == GM_NONE ? 0 : (int8_t)(godox ? st->gm : st->gm * 10);
             }
-            f->gm = fixture_gm_scale(f) == GM_NONE ? 0 : (int8_t)(godox ? st->gm : st->gm * 10);
         }
     }
 
@@ -263,9 +359,32 @@ void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_st
     }
 }
 
+void ble_driver_on_nanlite_uart_status(uint8_t slot, bool connected,
+                                       const amaran_status_t *st, uint8_t param) {
+    if (slot >= FIXTURE_COUNT) return;
+    fixture_t *f = &g_console.fixtures[slot];
+    if (!f->paired || f->proto != PROTO_NANLITE_UART) return;
+
+    const fixture_t before = *f;
+    int64_t t = now_ms();
+    f->connected = connected;
+    if (connected) f->last_seen_ms = t;
+
+    if (connected && st && st->valid && !st->presence_only &&
+        t - s_last_local_tx_ms[slot] > LOCAL_GRACE_MS) {
+        merge_nanlite(f, st, param);
+    }
+
+    if (before.connected != f->connected || before.on != f->on || before.mode != f->mode ||
+        before.intensity != f->intensity || before.cct != f->cct ||
+        before.gm != f->gm || before.hue != f->hue || before.sat != f->sat) {
+        ui_console_notify_remote_state();
+    }
+}
+
 static void ble_comm_task(void *arg) {
     (void)arg;
-    ESP_LOGI(TAG, "Core %d BLE Dispatcher ready (Amaran + Godox Mesh + 60ms throttle, Wi-Fi disabled)", xPortGetCoreID());
+    ESP_LOGI(TAG, "Core %d BLE Dispatcher ready (Amaran + Godox + Nanlite + 60ms throttle, Wi-Fi disabled)", xPortGetCoreID());
 
     ble_msg_t msg;
     for (;;) {

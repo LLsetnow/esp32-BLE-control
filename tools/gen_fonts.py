@@ -19,7 +19,7 @@ FACE_W3 = 0  # Regular
 FACE_W6 = 2  # Semibold/Bold
 
 EXTRA_TEXT = (
-    "控灯推子台场景设置主灯辅灯轮廓灯顶灯闪光灯双色温灯具艾蒙拉神牛"
+    "控灯推子台场景设置主灯辅灯轮廓灯顶灯闪光灯双色温灯具艾蒙拉神牛南光南冠"
     "亮度色温偏移中性绿洋红饱和度色相特效频率速度闪电电视坏灯泡警车火焰呼吸"
     "橙蓝青色洋红红色翠绿输出开启关闭已关闭当前长按保存覆写"
     "手动功率整档步进曝光补偿自动测光频闪模式点击调节次频闪造型灯引闪测试分组"
@@ -45,7 +45,7 @@ def collect_charset(html_path: Path, extra: str) -> list[int]:
         text += html_path.read_text(encoding="utf-8")
     main_dir = html_path.parent / "main"
     if main_dir.exists():
-        for src in sorted(main_dir.glob("*.c")):
+        for src in sorted(list(main_dir.glob("*.c")) + list(main_dir.glob("*.h"))):
             text += src.read_text(encoding="utf-8", errors="ignore")
     for ch in text:
         cp = ord(ch)

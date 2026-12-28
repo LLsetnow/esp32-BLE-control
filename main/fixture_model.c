@@ -2,6 +2,7 @@
 #include "ui_text.h"
 #include "amaran_mesh.h"
 #include "godox.h"
+#include "nanlite.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -56,6 +57,9 @@ const gel_swatch_t k_gel_swatches[GEL_COUNT] = {
 };
 
 const amaran_profile_t *fixture_profile(const fixture_t *f) {
+    if (fixture_uses_nanlite(f)) {
+        return &nanlite_model_by_id(f->nanlite_model)->profile;
+    }
     const godox_model_t *gd = godox_saved(f->godox_kind);
     if (gd) return &gd->profile;
     if (f->model != AMARAN_UNKNOWN) return amaran_profile(f->model);
@@ -74,6 +78,11 @@ const amaran_profile_t *fixture_profile(const fixture_t *f) {
 }
 
 amaran_gm_scale_t fixture_gm_scale(const fixture_t *f) {
+    if (fixture_uses_nanlite(f)) {
+        const amaran_profile_t *p = fixture_profile(f);
+        if (p->gm == GM_NONE || amaran_mesh_nanlite_full_state(f->id)) return GM_NONE;
+        return f->proto == PROTO_NANLITE_MESH ? GM_RANGE_50 : p->gm;
+    }
     if (f->proto == PROTO_GODOX_MESH) return fixture_profile(f)->gm;
     if (f->type != FIXTURE_TYPE_RGB_CCT) return GM_NONE;
     return f->model ? fixture_profile(f)->gm : GM_STEPS;
@@ -81,11 +90,20 @@ amaran_gm_scale_t fixture_gm_scale(const fixture_t *f) {
 
 void fixture_limit_color(fixture_t *f) {
     if (f->type == FIXTURE_TYPE_FLASH) return;
-    if (f->proto == PROTO_GODOX_MESH && f->mode == LIGHT_MODE_FX) f->mode = LIGHT_MODE_CCT;
+    if ((f->proto == PROTO_GODOX_MESH || fixture_uses_nanlite(f)) && f->mode == LIGHT_MODE_FX) {
+        f->mode = LIGHT_MODE_CCT;
+    }
     f->cct = amaran_limit_cct(fixture_profile(f), f->cct);
     if (f->type != FIXTURE_TYPE_RGB_CCT &&
         (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL)) {
         f->mode = LIGHT_MODE_CCT;
+    }
+    if (fixture_uses_nanlite(f)) {
+        nanlite_transport_t tr = (f->proto == PROTO_NANLITE_MESH) ? NANLITE_TRANSPORT_MESH : NANLITE_TRANSPORT_UART;
+        int limit = nanlite_gm_limit(fixture_profile(f), tr);
+        if (f->gm < -limit) f->gm = (int8_t)-limit;
+        if (f->gm > limit) f->gm = (int8_t)limit;
+        return;
     }
     if (f->proto == PROTO_GODOX_MESH) {
         int limit = godox_gm_limit(fixture_profile(f));
@@ -414,7 +432,7 @@ uint32_t snapshot_get_color24(const fixture_t *base, const fixture_snapshot_t *s
     if (base->type == FIXTURE_TYPE_RGB_CCT && (snap->mode == LIGHT_MODE_HSI || snap->mode == LIGHT_MODE_WHEEL)) {
         return hsv_to_rgb24(snap->hue, snap->sat, 100);
     }
-    if (base->proto != PROTO_GODOX_MESH && snap->mode == LIGHT_MODE_FX) return 0xA855F7;
+    if (base->proto != PROTO_GODOX_MESH && !fixture_uses_nanlite(base) && snap->mode == LIGHT_MODE_FX) return 0xA855F7;
     return cct_to_rgb24(amaran_limit_cct(fixture_profile(base), snap->cct ? snap->cct : 5600));
 }
 
@@ -540,12 +558,22 @@ void console_model_sync_amaran_cfg(void) {
     int first_paired = -1;
     for (int i = 0; i < AMARAN_SLOT_COUNT && i < FIXTURE_COUNT; i++) {
         fixture_t *f = &g_console.fixtures[i];
-        bool is_paired = cfg->slot_paired[i] && (cfg->slot_addr[i] >= 0x0002);
-        bool gd = is_paired && godox_saved(cfg->slot_kind[i]);
+        nanlite_transport_t nl_tr = amaran_mesh_nanlite_transport((uint8_t)i);
+        uint8_t nl_model = amaran_mesh_nanlite_model((uint8_t)i);
+        bool is_nl_uart = cfg->slot_paired[i] && nl_tr == NANLITE_TRANSPORT_UART;
+        bool is_nl_mesh = cfg->slot_paired[i] && nl_tr == NANLITE_TRANSPORT_MESH && (cfg->slot_addr[i] >= 0x0002);
+        bool is_nl = is_nl_uart || is_nl_mesh;
+        bool is_paired = is_nl_uart || (cfg->slot_paired[i] && (cfg->slot_addr[i] >= 0x0002));
+        bool gd = is_paired && !is_nl && godox_saved(cfg->slot_kind[i]);
         uint8_t kind = gd ? cfg->slot_kind[i] : 0;
-        if (!is_paired || f->mesh_addr != cfg->slot_addr[i] || kind != f->godox_kind ||
-            gd != (f->proto == PROTO_GODOX_MESH)) {
+        fixture_proto_t next_proto = is_nl_uart ? PROTO_NANLITE_UART :
+                                     is_nl_mesh ? PROTO_NANLITE_MESH :
+                                     gd ? PROTO_GODOX_MESH : PROTO_AMARAN_MESH;
+        bool mac_changed = is_nl && memcmp(f->nanlite_mac, cfg->slot_mac[i], 6);
+        if (!is_paired || mac_changed || f->mesh_addr != cfg->slot_addr[i] || kind != f->godox_kind ||
+            f->proto != next_proto || f->nanlite_model != nl_model) {
             f->godox_kind = kind;
+            f->nanlite_model = is_nl ? nl_model : 0;
             f->power_source = GD_POWER_UNKNOWN;
             if (gd) {
                 f->on = false;
@@ -553,26 +581,34 @@ void console_model_sync_amaran_cfg(void) {
                 f->intensity = 1;
                 f->cct = 5600;
             }
-            f->connected = false;
-            f->last_seen_ms = 0;
-            f->rssi = 0;
+            if (is_nl) memcpy(f->nanlite_mac, cfg->slot_mac[i], 6);
+            if (mac_changed || !is_nl_uart || !f->paired || f->proto != PROTO_NANLITE_UART) {
+                f->connected = false;
+                f->last_seen_ms = 0;
+                f->rssi = 0;
+            }
             f->live_min_k = 0;
             f->live_max_k = 0;
         }
         f->paired = is_paired;
-        f->model = amaran_mesh_model(i);
+        f->model = is_nl ? AMARAN_UNKNOWN : amaran_mesh_model(i);
         if (is_paired) {
             if (first_paired < 0) first_paired = i;
-            f->proto = gd ? PROTO_GODOX_MESH : PROTO_AMARAN_MESH;
-            strcpy(f->brand, gd ? "Godox" : "艾蒙拉");
-            strcpy(f->proto_label, "Mesh");
+            f->proto = next_proto;
+            if (is_nl) {
+                strcpy(f->brand, "南光");
+                strcpy(f->proto_label, is_nl_uart ? "BLE" : "Mesh");
+            } else {
+                strcpy(f->brand, gd ? "Godox" : "艾蒙拉");
+                strcpy(f->proto_label, "Mesh");
+            }
             amaran_version_t ver = {0};
-            if (!gd && amaran_mesh_get_slot_version(i, &ver)) {
+            if (!gd && !is_nl && amaran_mesh_get_slot_version(i, &ver)) {
                 f->live_min_k = ver.min_k;
                 f->live_max_k = ver.max_k;
             }
             const amaran_profile_t *profile = fixture_profile(f);
-            amaran_light_kind_t eff_kind = (gd || f->model) ? profile->kind :
+            amaran_light_kind_t eff_kind = (gd || is_nl || f->model) ? profile->kind :
                                            ver.valid ? ver.kind : cfg->slot_kind[i];
             switch (eff_kind) {
             case AMARAN_KIND_RGB_CCT:  f->type = FIXTURE_TYPE_RGB_CCT; break;
@@ -580,10 +616,19 @@ void console_model_sync_amaran_cfg(void) {
             default:                   f->type = FIXTURE_TYPE_UNKNOWN; break;
             }
             fixture_limit_color(f);
-            f->mesh_addr = cfg->slot_addr[i];
-            snprintf(f->addr, sizeof(f->addr), "0x%04X", f->mesh_addr);
-            if (cfg->slot_name[i][0] != '\0') {
+            f->mesh_addr = is_nl_uart ? 0 : cfg->slot_addr[i];
+            if (is_nl_uart) {
+                snprintf(f->addr, sizeof(f->addr), "%02X:%02X:%02X",
+                         cfg->slot_mac[i][3], cfg->slot_mac[i][4], cfg->slot_mac[i][5]);
+            } else {
+                snprintf(f->addr, sizeof(f->addr), "0x%04X", f->mesh_addr);
+            }
+            if (is_nl && profile->name[0]) {
+                snprintf(f->name, sizeof(f->name), "%s", profile->name);
+            } else if (cfg->slot_name[i][0] != '\0') {
                 snprintf(f->name, sizeof(f->name), "%s", cfg->slot_name[i]);
+            } else if (is_nl) {
+                snprintf(f->name, sizeof(f->name), "南光蓝牙灯");
             } else if (f->model) {
                 snprintf(f->name, sizeof(f->name), "amaran %s", profile->name);
             } else if (ver.valid) {
@@ -594,6 +639,7 @@ void console_model_sync_amaran_cfg(void) {
             }
         } else {
             f->mesh_addr = 0;
+            f->nanlite_model = 0;
             strcpy(f->addr, "--");
         }
     }

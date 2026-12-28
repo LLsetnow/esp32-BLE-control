@@ -1133,8 +1133,21 @@ static void on_slider_cct_touch(lv_event_t *e) {
     ble_mock_emit_fixture(f, act, FIXTURE_COUNT + f->id);
 }
 
+static int fixture_ui_gm_limit(const fixture_t *f) {
+    if (fixture_uses_nanlite(f)) {
+        nanlite_transport_t tr = (f->proto == PROTO_NANLITE_MESH) ? NANLITE_TRANSPORT_MESH : NANLITE_TRANSPORT_UART;
+        return nanlite_gm_limit(fixture_profile(f), tr);
+    }
+    if (f->proto == PROTO_GODOX_MESH) return godox_gm_limit(fixture_profile(f));
+    return 100;
+}
+
+static bool fixture_gm_unit_step(const fixture_t *f) {
+    return f->proto == PROTO_GODOX_MESH || fixture_uses_nanlite(f);
+}
+
 static void format_gm(const fixture_t *f, char *buf, size_t size) {
-    int step = f->proto == PROTO_GODOX_MESH ? f->gm : f->gm / 10;
+    int step = fixture_gm_unit_step(f) ? f->gm : f->gm / 10;
     const char *side = step > 0 ? "G" : "M";
     if (!step) snprintf(buf, size, UI_GM_NEUTRAL);
     else if (fixture_gm_scale(f) == GM_TENTHS) {
@@ -1144,8 +1157,8 @@ static void format_gm(const fixture_t *f, char *buf, size_t size) {
 
 static void on_slider_gm_touch(lv_event_t *e) {
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
-    int step = f->proto == PROTO_GODOX_MESH ? 1 : 10;
-    int limit = step == 1 ? godox_gm_limit(fixture_profile(f)) : 100;
+    int step = fixture_gm_unit_step(f) ? 1 : 10;
+    int limit = fixture_ui_gm_limit(f);
     if (!limit) return;
     int val = slider_value(e, f->gm, -limit, limit, step, step, false);
     if (val == f->gm) return;
@@ -1468,6 +1481,39 @@ static void on_model_change(lv_event_t *e) {
 }
 
 static void style_fixture_picker(lv_obj_t *picker, bool highlight);
+
+static void on_nanlite_model_change(lv_event_t *e) {
+    uint8_t slot = (uintptr_t)lv_event_get_user_data(e);
+    uint32_t selected = lv_dropdown_get_selected(lv_event_get_target(e));
+    if (selected < nanlite_model_count &&
+        amaran_mesh_set_nanlite_model(slot, (uint8_t)selected) == ESP_OK) {
+        console_model_sync_amaran_cfg();
+    } else {
+        ui_console_show_toast(UI_MODEL_ERROR);
+    }
+    ui_console_notify_remote_state();
+}
+
+static void create_nanlite_model_picker(lv_obj_t *parent, const fixture_t *f) {
+    lv_obj_t *picker = lv_dropdown_create(parent);
+    s_model_picker = picker;
+    lv_dropdown_set_options(picker, "通用 · 仅亮度");
+    for (size_t i = 1; i < nanlite_model_count; ++i) {
+        lv_dropdown_add_option(picker, nanlite_models[i].profile.name, LV_DROPDOWN_POS_LAST);
+    }
+    uint8_t cur = f->nanlite_model;
+    lv_dropdown_set_selected(picker, cur < nanlite_model_count ? cur : 0);
+    char title[48];
+    if (cur > NANLITE_MODEL_UNKNOWN && cur < nanlite_model_count) {
+        snprintf(title, sizeof(title), amaran_mesh_nanlite_manual(f->id) ? UI_MODEL_MANUAL : UI_MODEL_DETECTED,
+                 nanlite_model_by_id(cur)->profile.name);
+        lv_dropdown_set_text(picker, title);
+    } else {
+        lv_dropdown_set_text(picker, UI_MODEL_CHOOSE);
+    }
+    lv_obj_add_event_cb(picker, on_nanlite_model_change, LV_EVENT_VALUE_CHANGED, (void *)(uintptr_t)f->id);
+    style_fixture_picker(picker, cur == NANLITE_MODEL_UNKNOWN);
+}
 
 static void create_model_picker(lv_obj_t *parent, const fixture_t *f) {
     lv_obj_t *picker = lv_dropdown_create(parent);
@@ -1980,7 +2026,7 @@ static void populate_control_panel(lv_obj_t *panel) {
     static const char *mnames[4] = {"CCT", "HSI", "色轮", "FX"};
     for (int i = 0; i < 4; i++) {
         light_mode_t m = morder[i];
-        if (sel->proto == PROTO_GODOX_MESH && m == LIGHT_MODE_FX) continue;
+        if ((sel->proto == PROTO_GODOX_MESH || fixture_uses_nanlite(sel)) && m == LIGHT_MODE_FX) continue;
         if (!supports_color && (m == LIGHT_MODE_HSI || m == LIGHT_MODE_WHEEL)) continue;
         bool act = (sel->mode == m);
         lv_obj_t *btn = lv_obj_create(mg);
@@ -2012,6 +2058,7 @@ static void populate_control_panel(lv_obj_t *panel) {
     lv_obj_set_style_pad_column(rg, 10, 0);
 
     if (sel->proto == PROTO_AMARAN_MESH) create_model_picker(rg, sel);
+    if (fixture_uses_nanlite(sel)) create_nanlite_model_picker(rg, sel);
     if (sel->proto == PROTO_GODOX_MESH && sel_online && !g_console.blackout) {
         s_model_picker = lv_dropdown_create(rg);
         lv_dropdown_set_options(s_model_picker, UI_POWER_OPTIONS);
@@ -2054,7 +2101,7 @@ static void populate_control_panel(lv_obj_t *panel) {
 
         // 2. CCT gradient slider (omitted for fixed-CCT daylight fixtures)
         const amaran_profile_t *profile = fixture_profile(sel);
-        if (profile->max_k > profile->min_k) {
+        if (profile->max_k > profile->min_k && !(fixture_uses_nanlite(sel) && !sel->nanlite_model)) {
             char cct_buf[16];
             snprintf(cct_buf, sizeof(cct_buf), "%uK", sel->cct);
             update_cct_gradient(profile);
@@ -2086,8 +2133,8 @@ static void populate_control_panel(lv_obj_t *panel) {
                 lv_obj_set_pos(img, 0, 0);
                 lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
             }
-            int limit = sel->proto == PROTO_GODOX_MESH ? godox_gm_limit(profile) : 100;
-            s_thumb_gm = create_thumb_line(tr_gm, 44, (float)(sel->gm + limit) / (2 * limit));
+            int limit = fixture_ui_gm_limit(sel);
+            s_thumb_gm = create_thumb_line(tr_gm, 44, limit ? (float)(sel->gm + limit) / (2 * limit) : 0.5f);
         }
     } else if (sel->mode == LIGHT_MODE_HSI) {
         // 1. Hue Rainbow
@@ -3106,6 +3153,8 @@ static struct scan_action {
     uint8_t uuid[AMARAN_SCAN_UUID_LEN];
     uint8_t addr[6];
     uint16_t proxy_addr;
+    uint8_t bearer;
+    fixture_brand_t brand;
     lv_obj_t *picker;
     lv_obj_t *meta;
 } s_scan_actions[AMARAN_SCAN_MAX_DEVS];
@@ -3140,9 +3189,16 @@ static void on_scan_rescan_click(lv_event_t *e) {
 static void on_scan_model_click(lv_event_t *e) {
     const struct scan_action *action = lv_event_get_user_data(e);
     uint32_t selected = lv_dropdown_get_selected(lv_event_get_target(e));
-    if (!selected || selected > godox_count) return;
-    if (mesh_choose_godox(action->addr, godox_models[selected - 1].radio) != ESP_OK)
-        ui_console_show_toast(UI_MODEL_ERROR);
+    if (!selected) return;
+    if (action->brand == BRAND_NANLITE) {
+        if (selected >= nanlite_model_count) return;
+        if (mesh_choose_nanlite(action->addr, (uint8_t)selected) != ESP_OK)
+            ui_console_show_toast(UI_MODEL_ERROR);
+    } else {
+        if (selected > godox_count) return;
+        if (mesh_choose_godox(action->addr, godox_models[selected - 1].radio) != ESP_OK)
+            ui_console_show_toast(UI_MODEL_ERROR);
+    }
     lv_async_call(async_refresh_scan_modal, NULL);
 }
 
@@ -3154,8 +3210,10 @@ static void on_scan_restore_click(lv_event_t *e) {
 }
 
 static void on_scan_pair_btn_click(lv_event_t *e) {
-    const uint8_t *uuid = lv_event_get_user_data(e);
-    esp_err_t err = amaran_mesh_pair_auto_by_uuid(uuid);
+    const struct scan_action *action = lv_event_get_user_data(e);
+    esp_err_t err = (action->bearer == FIXTURE_BEARER_BLE_UART)
+                        ? amaran_mesh_pair_nanlite_uart(action->addr)
+                        : amaran_mesh_pair_auto_by_uuid(action->uuid);
     if (err != ESP_OK) {
         ui_console_show_toast(UI_SCAN_PAIR_ERROR);
     }
@@ -3164,9 +3222,12 @@ static void on_scan_pair_btn_click(lv_event_t *e) {
 
 static void update_scan_meta(lv_obj_t *label, const amaran_scan_dev_t *d) {
     char meta[88];
+    const char *bname = d->bearer == FIXTURE_BEARER_PB_ADV ? "PB-ADV" :
+                        d->bearer == FIXTURE_BEARER_PB_GATT ? "PB-GATT" :
+                        d->bearer == FIXTURE_BEARER_BLE_UART ? "BLE UART" : "BLE";
     snprintf(meta, sizeof(meta), UI_SCAN_META,
              d->addr[0], d->addr[1], d->addr[2], d->addr[3], d->addr[4], d->addr[5],
-             d->bearer == 1 ? "PB-ADV" : d->bearer == 2 ? "PB-GATT" : "BLE", d->rssi);
+             bname, d->rssi);
     if (strcmp(lv_label_get_text(label), meta)) lv_label_set_text(label, meta);
 }
 
@@ -3310,6 +3371,7 @@ static void refresh_scan_modal_ui(bool force_list) {
         const char *brand = UI_SCAN_BRAND_WAIT;
         if (id->brand == BRAND_GODOX) brand = UI_SCAN_GODOX;
         if (id->brand == BRAND_AMARAN) brand = UI_SCAN_AMARAN;
+        if (id->brand == BRAND_NANLITE) brand = UI_SCAN_NANLITE;
         if (id->brand == BRAND_SIDUS) brand = UI_SCAN_SIDUS;
         const char *model = id->profile && id->profile->name[0] ? id->profile->name : d->name;
         char title[104];
@@ -3352,17 +3414,25 @@ static void refresh_scan_modal_ui(bool force_list) {
 
         lv_obj_t *pb = lv_obj_create(row);
         style_clean_box(pb);
-        bool can_pair = fixture_can_pair(*id, d->bearer, d->uuid);
+        bool can_pair = !d->paired && fixture_can_pair(*id, d->bearer, d->uuid);
         bool can_set = d->bearer && !d->paired && id->can_confirm;
         if (can_set) {
             struct scan_action *data = &s_scan_actions[i];
             memcpy(data->addr, d->addr, sizeof(d->addr));
+            data->brand = id->brand;
             lv_obj_t *picker = data->picker = lv_dropdown_create(row);
             lv_dropdown_set_options(picker, UI_MODEL_CHOOSE);
-            for (size_t j = 0; j < godox_count; ++j) {
-                char option[42];
-                snprintf(option, sizeof(option), "%s (%04X)", godox_models[j].profile.name, godox_models[j].radio);
-                lv_dropdown_add_option(picker, option, LV_DROPDOWN_POS_LAST);
+            if (id->brand == BRAND_NANLITE) {
+                for (size_t j = 1; j < nanlite_model_count; ++j) {
+                    lv_dropdown_add_option(picker, nanlite_models[j].profile.name, LV_DROPDOWN_POS_LAST);
+                }
+                if (id->nanlite) lv_dropdown_set_selected(picker, id->nanlite->id);
+            } else {
+                for (size_t j = 0; j < godox_count; ++j) {
+                    char option[42];
+                    snprintf(option, sizeof(option), "%s (%04X)", godox_models[j].profile.name, godox_models[j].radio);
+                    lv_dropdown_add_option(picker, option, LV_DROPDOWN_POS_LAST);
+                }
             }
             lv_obj_set_size(picker, 150, 34);
             lv_obj_align(picker, LV_ALIGN_RIGHT_MID, can_pair ? -117 : 0, 0);
@@ -3383,7 +3453,7 @@ static void refresh_scan_modal_ui(bool force_list) {
         bool enabled = can_pair || d->can_restore;
         const char *action = d->paired ? UI_SCAN_PAIRED :
                              (d->proxy_addr && (id->godox || d->sidus_report)) || d->other_network ? UI_SCAN_RESET :
-                             id->brand == BRAND_GODOX ? UI_SCAN_KNOWN : UI_SCAN_WAIT;
+                             (id->brand == BRAND_GODOX || id->brand == BRAND_NANLITE) ? UI_SCAN_KNOWN : UI_SCAN_WAIT;
         lv_obj_set_size(pb, 112, 34);
         lv_obj_align(pb, LV_ALIGN_RIGHT_MID, 0, 0);
         lv_obj_set_style_radius(pb, 8, 0);
@@ -3391,13 +3461,15 @@ static void refresh_scan_modal_ui(bool force_list) {
         lv_obj_set_style_bg_opa(pb, LV_OPA_COVER, 0);
         lv_obj_set_clickable(pb, enabled);
         struct scan_action *data = &s_scan_actions[i];
+        data->bearer = d->bearer;
+        data->brand = id->brand;
+        memcpy(data->addr, d->addr, sizeof(d->addr));
         if (can_pair) {
             action = UI_SCAN_PAIR;
             memcpy(data->uuid, d->uuid, sizeof(d->uuid));
-            lv_obj_add_event_cb(pb, on_scan_pair_btn_click, LV_EVENT_CLICKED, data->uuid);
+            lv_obj_add_event_cb(pb, on_scan_pair_btn_click, LV_EVENT_CLICKED, data);
         } else if (d->can_restore) {
             action = UI_SCAN_RESTORE;
-            memcpy(data->addr, d->addr, sizeof(data->addr));
             data->proxy_addr = d->proxy_addr;
             lv_obj_add_event_cb(pb, on_scan_restore_click, LV_EVENT_CLICKED, data);
         }

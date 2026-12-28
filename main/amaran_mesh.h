@@ -5,6 +5,7 @@
 #include "esp_err.h"
 #include "amaran_telink.h"
 #include "fixture_identity.h"
+#include "nanlite.h"
 
 #define AMARAN_SLOT_COUNT     10
 #define AMARAN_SCAN_MAX_DEVS  12
@@ -48,6 +49,9 @@ typedef struct {
     amaran_model_t uuid_model;
     uint16_t radio;
     uint8_t manual_radio;
+    uint8_t manual_nanlite;
+    bool nanlite_uart_svc;
+    bool feasy_svc;
     uint16_t proxy_addr;
     bool same_network;
     bool other_network;
@@ -55,7 +59,7 @@ typedef struct {
     amaran_version_t live_ver;
     fixture_identity_t identity;
     bool paired;
-    uint8_t  bearer;        // 0=discovery only, 1=PB-ADV, 2=PB-GATT
+    uint8_t  bearer;        // 0=discovery only, 1=PB-ADV, 2=PB-GATT, 3=BLE UART
     int8_t   rssi;
     uint32_t last_seen_ms;
     char     name[32];      // BLE local name if seen, otherwise empty
@@ -117,6 +121,18 @@ esp_err_t mesh_remember_godox_power(uint8_t slot, uint16_t addr, bool on);
 esp_err_t mesh_restore_godox(const uint8_t mac[6], uint16_t addr);
 esp_err_t mesh_restore_fixture(const uint8_t mac[6], uint16_t addr);
 esp_err_t mesh_choose_godox(const uint8_t addr[6], uint8_t radio);
+esp_err_t mesh_choose_nanlite(const uint8_t addr[6], uint8_t model_id);
+nanlite_transport_t amaran_mesh_nanlite_transport(uint8_t slot);
+uint8_t amaran_mesh_nanlite_model(uint8_t slot);
+bool amaran_mesh_nanlite_manual(uint8_t slot);
+bool amaran_mesh_nanlite_full_state(uint8_t slot);
+uint8_t amaran_mesh_nanlite_addr_type(uint8_t slot);
+esp_err_t amaran_mesh_set_nanlite_model(uint8_t slot, uint8_t model_id);
+esp_err_t amaran_mesh_set_nanlite_slot(uint8_t slot, nanlite_transport_t transport,
+                                       uint8_t model_id, uint16_t unicast_addr,
+                                       const uint8_t mac[6], uint8_t addr_type,
+                                       const char *opt_name);
+esp_err_t amaran_mesh_pair_nanlite_uart(const uint8_t mac[6]);
 int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count);
 esp_err_t amaran_mesh_pair_auto_by_uuid(const uint8_t uuid[AMARAN_SCAN_UUID_LEN]);
 esp_err_t amaran_mesh_pair_auto(int scan_idx);

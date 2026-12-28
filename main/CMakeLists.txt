@@ -10,6 +10,8 @@ idf_component_register(
         "amaran_profile.c"
         "fixture_identity.c"
         "godox.c"
+        "nanlite.c"
+        "nanlite_gatt.c"
         "amaran_mesh.c"
         "ble_mock_driver.c"
         "display_lvgl.c"

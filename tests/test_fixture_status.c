@@ -46,5 +46,12 @@ int main(void) {
     assert(full.online_mask == ((1u << 1) | (1u << 4) | (1u << 5) | (1u << 7) | (1u << 9)));
     assert(!memcmp(full.slots, (uint8_t[]){1, 4, 5, 7, 9, 0, 2, 3, 6, 8}, FIXTURE_COUNT));
     for (int i = 0; i < FIXTURE_COUNT; ++i) assert(fixtures[i].id == i);
+    fixtures[1].proto = PROTO_NANLITE_UART;
+    fixtures[2].proto = PROTO_NANLITE_MESH;
+    assert(fixture_is_online_at(&fixtures[1], now + 2));
+    assert(!fixture_is_online_at(&fixtures[1], now + 1 + MESH_OFFLINE_MS));
+    assert(!fixture_is_online_at(&fixtures[2], now + 2));
+    assert(fixture_uses_nanlite(&fixtures[1]) && !fixture_uses_mesh(&fixtures[1]));
+    assert(fixture_uses_nanlite(&fixtures[2]) && fixture_uses_mesh(&fixtures[2]));
     puts("Fixture freshness and stable ordering passed");
 }
