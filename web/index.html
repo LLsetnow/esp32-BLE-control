@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="多品牌控灯台：本地 BLE 与 ESP32 固件连接验证。">
+  <title>BLE Lighting Lab · 连接验证台</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top"><div class="shell header-row"><div class="brand"><span class="brand-symbol" aria-hidden="true">◈</span><span>BLE <strong>LIGHTING LAB</strong></span><span class="header-divider"></span><span class="muted small">多品牌控灯台</span></div><span class="badge"><i></i> LOCAL ONLY</span></div></header>
+<main class="shell">
+  <section class="hero"><div><div class="eyebrow"><span class="dot"></span> DEVICE DIAGNOSTICS / 01</div><h1>蓝牙连接验证台<span class="amber">.</span></h1><p>验证灯具连接、识别传输协议、定位通信故障。<br class="wide"> 先收集证据，再进行适配。</p></div><div class="version"><span>WEB BUILD</span><strong id="webVersion">0.1.0</strong><small>基于固件源码 <code id="baseCommit">--</code></small></div></section>
+  <div class="notice" id="browserNotice" role="status">正在检查浏览器能力…</div>
+  <nav class="mode-tabs" aria-label="诊断模式"><button type="button" class="mode active" id="bleTab" aria-pressed="true"><span>01</span><b>网页直连灯具</b><small>Web Bluetooth · 无需 ESP32</small></button><button type="button" class="mode" id="serialTab" aria-pressed="false"><span>02</span><b>实际固件验证</b><small>Web Serial · USB 开发板</small></button></nav>
+  <div class="workspace">
+    <section class="main-panel">
+      <div id="blePanel">
+        <div class="panel-head"><div><span class="section-kicker">CONNECTION</span><h2>Web Bluetooth</h2><p>选择自己拥有的灯具，连接后读取已授权的 GATT 服务。</p></div><span id="bleStatus" class="pill" role="status">未连接</span></div>
+        <div class="steps" aria-label="连接验证步骤"><div id="stepSelect"><i>1</i><span>选择设备</span></div><div id="stepConnect"><i>2</i><span>建立 GATT 连接</span></div><div id="stepDiscover"><i>3</i><span>读取服务</span></div></div>
+        <label for="filter">设备选择范围</label><select id="filter"><option value="known">灯具服务匹配（Mesh / UART / Feasycom）</option><option value="all">允许选择其他可发现 BLE 设备</option></select>
+        <div class="actions"><button id="choose" class="primary">选择并连接灯具 <span>↗</span></button><button id="disconnect" class="secondary" disabled>断开</button></div>
+        <div class="subtle">只进行连接和服务发现。不写入特征值、不配网、不恢复出厂设置。设备过滤未命中时，可选择全部 BLE 设备。</div>
+        <div class="divider"></div>
+        <div class="result-head"><h3>连接结果</h3><span class="pill muted" id="bleProtocol">待识别</span></div>
+        <dl class="result-grid"><div><dt>当前设备（仅本地显示）</dt><dd id="deviceName">—</dd></div><div><dt>GATT 连接耗时</dt><dd id="latency">—</dd></div><div><dt>发现的服务数量</dt><dd id="serviceCount">—</dd></div><div><dt>协议层结论</dt><dd id="protocolEvidence">未检测</dd></div></dl>
+        <div class="table-wrap"><table><thead><tr><th>服务 / UUID</th><th>结果</th><th>可见特征值</th></tr></thead><tbody id="servicesBody"><tr><td colspan="3" class="empty">连接设备后自动检测已授权的服务。</td></tr></tbody></table></div>
+        <p class="footnote">Mesh 服务可见不代表特定品牌，也不代表配网、厂商指令或 ESP32 固件控制已通过。无法读取不等于硬件不支持。</p>
+      </div>
+      <div id="serialPanel" hidden>
+        <div class="panel-head"><div><span class="section-kicker">FIRMWARE</span><h2>Web Serial</h2><p>USB 连接运行控灯固件的 ESP32-S3，使用真实固件扫描附近灯具。</p></div><span class="pill" id="serialStatus" role="status">未连接</span></div>
+        <label for="firmwareLabel">开发板固件版本 / commit（可选）</label><input id="firmwareLabel" maxlength="64" placeholder="例如 v1.0.0 或 ffbe357">
+        <div class="actions"><button id="serialConnect" class="primary">连接 ESP32 <span>↗</span></button><button id="serialDisconnect" class="secondary" disabled>断开</button></div>
+        <div class="notice compact">请先关闭开发板的其他串口监视器（包括正在使用该串口的调试程序）。此页不烧录固件、不修改配网记录。</div>
+        <div class="divider"></div><div class="result-head"><h3>固件诊断</h3><span class="pill" id="scanStatus">未扫描</span></div>
+        <div class="actions wrap"><button id="serialState" class="secondary serial-action" disabled>读取 STATE</button><button id="serialMesh" class="secondary serial-action" disabled>读取 MESH STATUS</button><button id="serialScan" class="primary serial-action" disabled>扫描 6 秒</button><button id="serialList" class="secondary serial-action" disabled>读取扫描列表</button></div>
+        <dl class="result-grid"><div><dt>蓝牙栈</dt><dd id="fwBt">—</dd></div><div><dt>已配对 / 在线</dt><dd id="fwPaired">—</dd></div><div><dt>发送 / 错误 / 接收</dt><dd id="fwTx">—</dd></div><div><dt>扫描结果</dt><dd id="fwCount">—</dd></div></dl>
+        <div class="table-wrap"><table><thead><tr><th>序号</th><th>品牌 / 型号（固件识别）</th><th>RSSI</th><th>承载</th><th>可配对</th></tr></thead><tbody id="scanBody"><tr><td colspan="5" class="empty">等待固件扫描返回结果。</td></tr></tbody></table></div>
+        <p class="footnote">扫描只用于发现；不会自动配对任何灯具。已配对灯具在线状态仅以固件返回为准。</p>
+      </div>
+    </section>
+    <aside><section class="side-card"><div class="section-kicker">SESSION</div><h3>诊断报告</h3><p>将测试结果交给开发者，不上传设备名称、MAC、Mesh 密钥或原始串口日志。</p><label for="model">灯具型号（可选）</label><input id="model" maxlength="64" placeholder="例如 PavoTube II 6C"><label for="notes">故障描述（可选）</label><textarea id="notes" maxlength="500" rows="3" placeholder="例如灯具已开机，网页无法连接"></textarea><button id="export" class="secondary full">导出脱敏 JSON <span>↓</span></button><button id="clear" class="plain full">清除本次诊断记录</button><small>报告生成在本地，由你自行决定是否分享。请勿在描述中填写姓名、设备地址或密钥。</small></section>
+    <section class="side-card log-card"><div class="result-head"><div><span class="section-kicker">ACTIVITY</span><h3>诊断时间线</h3></div><span class="pill green">本地</span></div><ol id="log" class="timeline" aria-live="polite"><li><time>--:--:--</time><span>等待连接</span></li></ol></section></aside>
+  </div>
+  <footer><span>ESP32 BLE CONTROL · CONNECTION VERIFIER</span><span>非官方灯具工具 / 无服务端 / 用户主动授权</span></footer>
+</main>
+<script type="module" src="app.js"></script>
+</body></html>
