@@ -347,8 +347,12 @@ void fixture_get_summary(const fixture_t *f, bool online, char *buf, size_t buf_
         snprintf(buf, buf_len, "BLACKOUT");
         return;
     }
+    if (f->proto == PROTO_GODOX_MESH && f->power_source == GD_POWER_UNKNOWN) {
+        snprintf(buf, buf_len, UI_POWER_UNKNOWN);
+        return;
+    }
     if (!f->on) {
-        snprintf(buf, buf_len, UI_POWER_OFF);
+        snprintf(buf, buf_len, f->power_source == GD_POWER_LAST ? UI_LAST_OFF : UI_POWER_OFF);
         return;
     }
     if (f->type == FIXTURE_TYPE_FLASH) {
@@ -393,6 +397,7 @@ void scene_apply(uint8_t scene_id) {
         fixture_t *f = &g_console.fixtures[i];
         const fixture_snapshot_t *s = &sc->snaps[i];
         f->on = s->on;
+        if (f->proto == PROTO_GODOX_MESH) f->power_source = GD_POWER_LOCAL;
         if (f->type == FIXTURE_TYPE_FLASH) {
             f->flash_mode = s->flash_mode;
             f->group_idx = s->group_idx;
@@ -456,10 +461,14 @@ void console_model_sync_amaran_cfg(void) {
         fixture_t *f = &g_console.fixtures[i];
         bool is_paired = cfg->slot_paired[i] && (cfg->slot_addr[i] >= 0x0002);
         bool gd = is_paired && godox_saved(cfg->slot_kind[i]);
-        f->godox_kind = gd ? cfg->slot_kind[i] : 0;
-        if (!is_paired || f->mesh_addr != cfg->slot_addr[i] || gd != (f->proto == PROTO_GODOX_MESH)) {
+        uint8_t kind = gd ? cfg->slot_kind[i] : 0;
+        if (!is_paired || f->mesh_addr != cfg->slot_addr[i] || kind != f->godox_kind ||
+            gd != (f->proto == PROTO_GODOX_MESH)) {
+            f->godox_kind = kind;
+            f->power_source = GD_POWER_UNKNOWN;
             if (gd) {
                 f->on = false;
+                if (mesh_last_godox_power(i, &f->on)) f->power_source = GD_POWER_LAST;
                 f->intensity = 1;
                 f->cct = 5600;
             }

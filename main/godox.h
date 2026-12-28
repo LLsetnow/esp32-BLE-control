@@ -14,6 +14,17 @@ typedef struct {
     amaran_profile_t profile;
 } godox_model_t;
 
+// Separate from the pairing/scene blobs. Zero denotes no recorded intent.
+typedef struct {
+    uint16_t addr;
+    uint8_t mac[6];
+    uint8_t kind;
+    uint8_t state;
+} godox_power_record_t;
+
+bool godox_power_matches(const godox_power_record_t *record, const uint8_t mac[6],
+                         uint16_t addr, uint8_t kind);
+
 extern const godox_model_t godox_models[];
 extern const size_t godox_count;
 const godox_model_t *godox_lookup(uint16_t radio);

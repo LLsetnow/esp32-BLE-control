@@ -79,6 +79,7 @@ typedef struct {
     fixture_proto_t proto;
     amaran_model_t model;
     uint8_t godox_kind;
+    enum { GD_POWER_UNKNOWN, GD_POWER_LAST, GD_POWER_LOCAL } power_source;
 
     bool on;
     light_mode_t mode;

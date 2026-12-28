@@ -1,4 +1,5 @@
 #include "godox.h"
+#include <string.h>
 
 // Radio IDs, CCT limits and tint capabilities from the Godox catalogue.
 // See README.md and THIRD_PARTY_NOTICES.md. Keep both ML100Bi hardware IDs.
@@ -115,6 +116,14 @@ const godox_model_t *godox_saved(uint8_t kind) {
 
 uint8_t godox_slot_kind(const godox_model_t *model) {
     return model->radio + 3;
+}
+
+bool godox_power_matches(const godox_power_record_t *record, const uint8_t mac[6],
+                         uint16_t addr, uint8_t kind) {
+    return record && mac && addr >= 2 && addr < 0x8000 && godox_saved(kind) &&
+           record->addr == addr && record->kind == kind &&
+           (record->state == 1 || record->state == 2) &&
+           memcmp(mac, (uint8_t[6]){0}, 6) && !memcmp(mac, record->mac, 6);
 }
 
 uint16_t godox_report_id(const uint8_t addr[6], const uint8_t *data, size_t len) {

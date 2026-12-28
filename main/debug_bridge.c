@@ -140,7 +140,7 @@ static void handle_state(void) {
         "STATE {\"tab\":%d,\"sel\":%u,\"blackout\":%d,\"master\":%u,\"bright\":%u,"
         "\"t_ms\":%lu,\"frames\":%lu,\"flips\":%lu,\"reads\":%lu,\"timeouts\":%lu,"
         "\"scene\":%d,\"vsync\":%lu,\"psram_kb\":%u,\"sram_kb\":%u,"
-        "\"sel_on\":%d,\"sel_mode\":%d,\"sel_int\":%u,\"sel_cct\":%u,\"sel_gm\":%d,"
+        "\"sel_on\":%d,\"gd_power_source\":%d,\"sel_mode\":%d,\"sel_int\":%u,\"sel_cct\":%u,\"sel_gm\":%d,"
         "\"sel_hue\":%u,\"sel_sat\":%u,\"sel_fx\":%u,\"sel_pwr_idx\":%u,"
         "\"model\":\"%s\",\"manual\":%d,\"min_k\":%u,\"max_k\":%u}\n",
         (int)g_console.active_tab,
@@ -155,7 +155,7 @@ static void handle_state(void) {
         (unsigned long)display.vsync,
         (unsigned)(free_psram / 1024),
         (unsigned)(free_sram / 1024),
-        sel->on ? 1 : 0,
+        sel->on ? 1 : 0, (int)sel->power_source,
         (int)sel->mode,
         sel->intensity,
         sel->cct,

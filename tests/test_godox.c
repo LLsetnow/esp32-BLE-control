@@ -57,6 +57,28 @@ int main(void) {
     assert(!godox_report_node(addr, blob, 10));
     const godox_model_t *ml = godox_lookup(GODOX_ML100BI);
     assert(godox_saved(3) == ml && !godox_saved(2));
+    // Never restore another lamp's switch intent when a slot/address is reused.
+    uint8_t kind = godox_slot_kind(ml);
+    godox_power_record_t saved = {.addr = 10, .kind = kind, .state = 1};
+    memcpy(saved.mac, addr, sizeof(saved.mac));
+    assert(godox_power_matches(&saved, addr, 10, kind));
+    saved.state = 2;
+    assert(godox_power_matches(&saved, addr, 10, kind));
+    assert(!godox_power_matches(&saved, addr, 12, kind));
+    assert(!godox_power_matches(&saved, addr, 10, godox_slot_kind(godox_lookup(0xa4))));
+    saved.mac[0]++;
+    assert(!godox_power_matches(&saved, addr, 10, kind));
+    saved.mac[0]--;
+    saved.state = 0;
+    assert(!godox_power_matches(&saved, addr, 10, kind));
+    saved.state = 3;
+    assert(!godox_power_matches(&saved, addr, 10, kind));
+    saved.state = 1;
+    saved.kind = 2;
+    assert(!godox_power_matches(&saved, addr, 10, 2));
+    saved.kind = kind;
+    memset(saved.mac, 0, 6);
+    assert(!godox_power_matches(&saved, saved.mac, 10, kind));
     assert(godox_lookup(0xa4)->profile.min_k == 2800);
     assert(!fixture_can_pair(fixture_identify("GD_LED", false, 0), 1, uuid));
     assert(!fixture_can_pair(fixture_identify_report("GD_LED", 0x166, ml, 0), 1, uuid));
