@@ -22,6 +22,7 @@
 #include "esp_ble_mesh_ble_api.h"
 
 // ESP-IDF v6.1.1 internal headers for zero-IDF-patch status snooping & Provisioner node registration
+#include "mesh/adapter.h"
 #include "net.h"
 #include "crypto.h"
 #include "access.h"
@@ -50,6 +51,9 @@ static const char *TAG = "AMARAN_MESH";
 static amaran_mesh_cfg_t s_cfg;
 
 // Keep cfg_v5 and scene blobs compatible. Bind each override to the paired node.
+// Local model confirmations are independent of Mesh slots and network keys.
+#define NVS_KEY_ML100BI "ml100bi_v1"
+static uint8_t s_ml100bi[AMARAN_SCAN_MAX_DEVS][6];
 #define NVS_KEY_MODELS "models_v1"
 typedef struct {
     uint16_t addr;
@@ -78,6 +82,9 @@ static SemaphoreHandle_t s_lock = NULL;
 typedef struct {
     bool    used;
     bool    complete;
+    bool    sidus_report;
+    int8_t  rssi;
+    uint32_t seen;
     uint8_t addr[6];
     char    name[32];
 } ble_name_entry_t;
@@ -291,6 +298,9 @@ static void load_cfg_nvs(void) {
     bool loaded = false;
     bool migrated = false;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        size_t saved = sizeof(s_ml100bi);
+        if (nvs_get_blob(h, NVS_KEY_ML100BI, s_ml100bi, &saved) != ESP_OK || saved != sizeof(s_ml100bi))
+            memset(s_ml100bi, 0, sizeof(s_ml100bi));
         size_t len = sizeof(s_cfg);
         if (nvs_get_blob(h, NVS_KEY_CFG, &s_cfg, &len) == ESP_OK && len == sizeof(s_cfg) && s_cfg.configured) {
             loaded = true;
@@ -490,38 +500,77 @@ void __wrap_bt_mesh_generic_net_recv(struct net_buf_simple *data,
 }
 
 /* ---- BLE Name Cache & Unprovisioned Scanner ----------------------------- */
-static void cache_ble_name(const uint8_t addr[6], const char *name, bool complete) {
-    if (!name || !name[0]) return;
+// Many lights only include their local name in the scan response. Request
+// active scanning during discovery only, keeping the normal mesh path passive.
+static volatile bool s_request_names;
+extern int __real_bt_le_scan_start(const struct bt_mesh_scan_param *param, bt_mesh_scan_cb_t cb);
+int __wrap_bt_le_scan_start(const struct bt_mesh_scan_param *param, bt_mesh_scan_cb_t cb) {
+    if (!param || !s_request_names) return __real_bt_le_scan_start(param, cb);
+    struct bt_mesh_scan_param active = *param;
+    active.type = BLE_MESH_SCAN_ACTIVE;
+    // Let repeat responses refresh the 20 s TTL and repopulate a cleared
+    // list on Rescan. Restore IDF duplicate filtering on passive scans.
+    active.filter_dup = BLE_MESH_SCAN_FILTER_DUP_DISABLE;
+    return __real_bt_le_scan_start(&active, cb);
+}
+
+static void set_name_scan_mode(bool active) {
+    if (s_request_names == active) return;
+    s_request_names = active;
+    // Reapply the IDF defaults so the new type takes effect on an active scanner.
+    esp_ble_mesh_scan_param_t params = {.scan_interval = 0x20, .uncoded_scan_window = 0x20};
+    esp_err_t err = esp_ble_mesh_scan_params_update(&params);
+    if (err != ESP_OK) {
+        s_request_names = !active;
+        ESP_LOGW(TAG, "Scan parameter update: %s", esp_err_to_name(err));
+    }
+}
+
+static esp_err_t start_name_scan(esp_ble_mesh_ble_scan_param_t *params) {
+    esp_err_t err = esp_ble_mesh_start_ble_scanning(params);
+    if (err == ESP_OK) set_name_scan_mode(true);
+    return err;
+}
+
+static void stop_name_scan(void) {
+    esp_ble_mesh_stop_ble_scanning();
+    set_name_scan_mode(false);
+}
+
+static void apply_scan_info(amaran_scan_dev_t *dev, const ble_name_entry_t *entry) {
+    if (entry->name[0]) memcpy(dev->name, entry->name, sizeof(dev->name));
+    dev->sidus_report |= entry->sidus_report;
+}
+
+// A NULL name denotes a validated manufacturer report, independent of the name.
+static void cache_ble_info(const uint8_t addr[6], const char *name, bool complete, int8_t rssi) {
+    if (name && !name[0]) return;
     lock_state();
-    if (complete) s_names_pending = true;
-    for (int i = 0; i < NAME_CACHE_MAX; i++) {
-        if (s_name_cache[i].used && memcmp(s_name_cache[i].addr, addr, 6) == 0) {
-            if (s_name_cache[i].complete && !complete) {
-                unlock_state();
-                return;
-            }
-            s_name_cache[i].complete = complete;
-            snprintf(s_name_cache[i].name, sizeof(s_name_cache[i].name), "%s", name);
-            // Backfill into scan list if already discovered
-            for (int j = 0; j < AMARAN_SCAN_MAX_DEVS; j++) {
-                if (s_scan_list[j].used && memcmp(s_scan_list[j].addr, addr, 6) == 0) {
-                    snprintf(s_scan_list[j].name, sizeof(s_scan_list[j].name), "%s", name);
-                }
-            }
-            unlock_state();
-            return;
+    ble_name_entry_t *entry = NULL;
+    for (int i = 0; i < NAME_CACHE_MAX; ++i) {
+        if (s_name_cache[i].used && !memcmp(s_name_cache[i].addr, addr, 6)) {
+            entry = &s_name_cache[i];
+            break;
         }
     }
-    int idx = s_name_cache_next;
-    s_name_cache_next = (s_name_cache_next + 1) % NAME_CACHE_MAX;
-    s_name_cache[idx].used = true;
-    s_name_cache[idx].complete = complete;
-    memcpy(s_name_cache[idx].addr, addr, 6);
-    snprintf(s_name_cache[idx].name, sizeof(s_name_cache[idx].name), "%s", name);
-    for (int j = 0; j < AMARAN_SCAN_MAX_DEVS; j++) {
-        if (s_scan_list[j].used && memcmp(s_scan_list[j].addr, addr, 6) == 0) {
-            snprintf(s_scan_list[j].name, sizeof(s_scan_list[j].name), "%s", name);
-        }
+    if (!entry) {
+        entry = &s_name_cache[s_name_cache_next];
+        s_name_cache_next = (s_name_cache_next + 1) % NAME_CACHE_MAX;
+        *entry = (ble_name_entry_t){.used = true};
+        memcpy(entry->addr, addr, 6);
+    }
+    entry->seen = now_ms();
+    entry->rssi = rssi;
+    if (!name) {
+        entry->sidus_report = true;
+    } else if (complete || !entry->complete) {
+        entry->complete = complete;
+        if (complete) s_names_pending = true;
+        snprintf(entry->name, sizeof(entry->name), "%s", name);
+    }
+    for (int j = 0; j < AMARAN_SCAN_MAX_DEVS; ++j) {
+        if (s_scan_list[j].used && !memcmp(s_scan_list[j].addr, addr, 6))
+            apply_scan_info(&s_scan_list[j], entry);
     }
     unlock_state();
 }
@@ -538,6 +587,8 @@ bool amaran_mesh_update_names(void) {
                 if (!s_name_cache[j].used || !s_name_cache[j].complete ||
                     memcmp(s_name_cache[j].addr, s_cfg.slot_mac[i], 6)) continue;
                 const char *name = s_name_cache[j].name;
+                fixture_brand_t brand = fixture_identify(name, false, AMARAN_UNKNOWN).brand;
+                if (brand == BRAND_GODOX || brand == BRAND_CONFLICT) break;
                 amaran_light_kind_t kind = kind_from_name(name);
                 if (kind == AMARAN_KIND_UNKNOWN) break;
                 snprintf(s_cfg.slot_name[i], sizeof(s_cfg.slot_name[i]), "%s", name);
@@ -552,10 +603,11 @@ bool amaran_mesh_update_names(void) {
     return changed;
 }
 
-static void lookup_ble_name_locked(const uint8_t addr[6], char *out, size_t out_sz) {
+static void lookup_ble_info_locked(amaran_scan_dev_t *dev) {
     for (int i = 0; i < NAME_CACHE_MAX; i++) {
-        if (s_name_cache[i].used && memcmp(s_name_cache[i].addr, addr, 6) == 0) {
-            snprintf(out, out_sz, "%s", s_name_cache[i].name);
+        if (s_name_cache[i].used && !memcmp(s_name_cache[i].addr, dev->addr, 6) &&
+            now_ms() - s_name_cache[i].seen <= 20000) {
+            apply_scan_info(dev, &s_name_cache[i]);
             return;
         }
     }
@@ -580,7 +632,9 @@ static void ble_scan_cb(esp_ble_mesh_ble_cb_event_t event,
             if (nlen >= sizeof(name)) nlen = sizeof(name) - 1;
             memcpy(name, &rpt->data[pos + 2], nlen);
             name[nlen] = '\0';
-            cache_ble_name(rpt->addr, name, ad_type == 0x09);
+            cache_ble_info(rpt->addr, name, ad_type == 0x09, rpt->rssi);
+        } else if (ad_type == 0xff && fixture_sidus_report(rpt->addr, rpt->data + pos + 2, field_len - 1)) {
+            cache_ble_info(rpt->addr, NULL, false, rpt->rssi);
         }
         pos += 1 + field_len;
     }
@@ -599,8 +653,7 @@ static void record_unprov_device(const uint8_t uuid[16], const uint8_t addr[6],
 
     for (int i = 0; i < AMARAN_SCAN_MAX_DEVS; i++) {
         if (s_scan_list[i].used) {
-            if (memcmp(s_scan_list[i].uuid, uuid, 16) == 0 ||
-                memcmp(s_scan_list[i].addr, addr, 6) == 0) {
+            if (!memcmp(s_scan_list[i].addr, addr, 6)) {
                 match = i;
                 break;
             }
@@ -614,7 +667,7 @@ static void record_unprov_device(const uint8_t uuid[16], const uint8_t addr[6],
     }
 
     int idx = (match >= 0) ? match : (empty >= 0 ? empty : oldest);
-    bool is_new = (match < 0);
+    bool is_new = match < 0 || memcmp(s_scan_list[idx].uuid, uuid, 16);
     amaran_scan_dev_t *d = &s_scan_list[idx];
 
     if (is_new) {
@@ -625,7 +678,7 @@ static void record_unprov_device(const uint8_t uuid[16], const uint8_t addr[6],
         d->addr_type = addr_type;
         d->oob_info = oob_info;
         d->bearer = (uint8_t)bearer;
-        lookup_ble_name_locked(addr, d->name, sizeof(d->name));
+        lookup_ble_info_locked(d);
         ESP_LOGI(TAG, "[SCAN] Found unprov Mesh dev #%d MAC=%02X:%02X:%02X:%02X:%02X:%02X bearer=%s rssi=%d name='%s'",
                  idx, addr[0], addr[1], addr[2], addr[3], addr[4], addr[5],
                  (bearer == ESP_BLE_MESH_PROV_ADV) ? "PB-ADV" : "PB-GATT",
@@ -639,7 +692,7 @@ static void record_unprov_device(const uint8_t uuid[16], const uint8_t addr[6],
             memcpy(d->addr, addr, 6);
         }
         if (d->name[0] == '\0') {
-            lookup_ble_name_locked(addr, d->name, sizeof(d->name));
+            lookup_ble_info_locked(d);
         }
     }
     d->rssi = rssi;
@@ -654,14 +707,14 @@ static void set_pair_state(amaran_pair_state_t st, const char *msg) {
     if (msg) {
         snprintf(s_pair.status_msg, sizeof(s_pair.status_msg), "%s", msg);
     }
-    bool resume_scan = s_scanning && (st == AMARAN_PAIR_DONE || st == AMARAN_PAIR_FAILED || st == AMARAN_PAIR_IDLE);
+    bool resume_scan = s_scanning && !s_request_names && (st == AMARAN_PAIR_DONE || st == AMARAN_PAIR_FAILED || st == AMARAN_PAIR_IDLE);
     unlock_state();
     if (st == AMARAN_PAIR_DONE || st == AMARAN_PAIR_FAILED || st == AMARAN_PAIR_IDLE) {
         if (s_pair_watchdog) esp_timer_stop(s_pair_watchdog);
         if (s_post_prov_timer) esp_timer_stop(s_post_prov_timer);
         if (resume_scan && s_bt_ready) {
             esp_ble_mesh_ble_scan_param_t sp = { .duration = 0 };
-            esp_ble_mesh_start_ble_scanning(&sp);
+            start_name_scan(&sp);
         }
     }
 }
@@ -1226,14 +1279,14 @@ static void mesh_poll_task(void *arg) {
     for (int i = 0; i < AMARAN_SLOT_COUNT && !s_scanning; ++i) {
         if (s_cfg.slot_paired[i] && !s_cfg.slot_name[i][0]) {
             esp_ble_mesh_ble_scan_param_t sp = {0};
-            s_name_probe = esp_ble_mesh_start_ble_scanning(&sp) == ESP_OK;
+            s_name_probe = start_name_scan(&sp) == ESP_OK;
             break;
         }
     }
     unlock_state();
     vTaskDelay(pdMS_TO_TICKS(5000));
     lock_state();
-    if (s_name_probe && !s_scanning) esp_ble_mesh_stop_ble_scanning();
+    if (s_name_probe && !s_scanning) stop_name_scan();
     s_name_probe = false;
     unlock_state();
     for (;;) {
@@ -1441,7 +1494,8 @@ esp_err_t amaran_mesh_scan_start(void) {
 
     lock_state();
     memset(s_scan_list, 0, sizeof(s_scan_list));
-    bool already_scanning = s_name_probe;
+    memset(s_name_cache, 0, sizeof(s_name_cache));
+    bool already_scanning = s_request_names && (s_name_probe || s_scanning);
     s_name_probe = false;
     s_scanning = true;
     if (s_pair.state == AMARAN_PAIR_DONE || s_pair.state == AMARAN_PAIR_FAILED) {
@@ -1452,7 +1506,7 @@ esp_err_t amaran_mesh_scan_start(void) {
 
     // Also start normal BLE scan callback so we pick up human-readable BLE Local Names
     esp_ble_mesh_ble_scan_param_t sp = { .duration = 0 }; // 0 = continuous until stop
-    esp_err_t err = already_scanning ? ESP_OK : esp_ble_mesh_start_ble_scanning(&sp);
+    esp_err_t err = already_scanning ? ESP_OK : start_name_scan(&sp);
     ESP_LOGI(TAG, "BLE Mesh unprovisioned scan STARTED (ble_name_scan=%s)", esp_err_to_name(err));
     return ESP_OK;
 }
@@ -1462,7 +1516,7 @@ esp_err_t amaran_mesh_scan_stop(void) {
     s_scanning = false;
     unlock_state();
     if (s_bt_ready) {
-        esp_ble_mesh_stop_ble_scanning();
+        stop_name_scan();
     }
     ESP_LOGI(TAG, "BLE Mesh unprovisioned scan STOPPED");
     return ESP_OK;
@@ -1472,12 +1526,73 @@ bool amaran_mesh_is_scanning(void) {
     return s_scanning;
 }
 
+static int ml100bi_index(const uint8_t addr[6]) {
+    for (int i = 0; i < AMARAN_SCAN_MAX_DEVS; ++i)
+        if (!memcmp(s_ml100bi[i], addr, 6)) return i;
+    return -1;
+}
+
+static void identify_scan_locked(amaran_scan_dev_t *dev) {
+    amaran_model_t model = AMARAN_UNKNOWN;
+    bool valid = memcmp(dev->addr, (uint8_t[6]){0}, 6) != 0;
+    for (int i = 0; valid && i < AMARAN_SLOT_COUNT; ++i) {
+        if (s_cfg.slot_paired[i] && !memcmp(s_cfg.slot_mac[i], dev->addr, 6)) {
+            model = amaran_mesh_model(i);
+            dev->paired = !dev->bearer;
+            break;
+        }
+    }
+    dev->identity = fixture_identify(dev->name, valid && ml100bi_index(dev->addr) >= 0, model);
+    if (dev->sidus_report && dev->identity.brand == BRAND_UNKNOWN)
+        dev->identity.brand = BRAND_SIDUS;
+    if (dev->sidus_report && dev->identity.brand == BRAND_GODOX)
+        dev->identity = (fixture_identity_t){.brand = BRAND_CONFLICT};
+    if (dev->identity.brand == BRAND_GODOX || dev->identity.brand == BRAND_CONFLICT)
+        dev->paired = false;
+}
+
+esp_err_t amaran_mesh_confirm_ml100bi(const uint8_t addr[6], bool confirm) {
+    if (!addr || !memcmp(addr, (uint8_t[6]){0}, 6)) return ESP_ERR_INVALID_ARG;
+    lock_state();
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    int idx = ml100bi_index(addr);
+    if (!s_scanning || amaran_pair_is_active(s_pair.state)) goto done;
+    if (confirm) {
+        if (idx >= 0) { err = ESP_OK; goto done; }
+        bool found = false;
+        for (int i = 0; i < NAME_CACHE_MAX; ++i) {
+            const ble_name_entry_t *entry = &s_name_cache[i];
+            if (!entry->used || memcmp(entry->addr, addr, 6) || now_ms() - entry->seen > 20000) continue;
+            fixture_identity_t id = fixture_identify(entry->name, false, AMARAN_UNKNOWN);
+            found = id.can_confirm && !entry->sidus_report;
+            break;
+        }
+        if (!found) goto done;
+        idx = ml100bi_index((uint8_t[6]){0});
+        if (idx < 0) { err = ESP_ERR_NO_MEM; goto done; }
+    } else if (idx < 0) goto done;
+
+    nvs_handle_t h;
+    err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        uint8_t next[sizeof(s_ml100bi)];
+        memcpy(next, s_ml100bi, sizeof(next));
+        memcpy(next + idx * 6, confirm ? addr : (uint8_t[6]){0}, 6);
+        err = nvs_set_blob(h, NVS_KEY_ML100BI, next, sizeof(next));
+        if (err == ESP_OK) err = nvs_commit(h);
+        if (err == ESP_OK) memcpy(s_ml100bi, next, sizeof(next));
+        nvs_close(h);
+    }
+done:
+    unlock_state();
+    return err;
+}
+
 int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count) {
     if (!out || max_count <= 0) return 0;
-    uint32_t now = now_ms();
     int count = 0;
-
     lock_state();
+    uint32_t now = now_ms();
     for (int i = 0; i < AMARAN_SCAN_MAX_DEVS && count < max_count; i++) {
         if (!s_scan_list[i].used) continue;
         // Expire stale beacons not heard for >20s
@@ -1485,7 +1600,24 @@ int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count) {
             s_scan_list[i].used = false;
             continue;
         }
-        out[count++] = s_scan_list[i];
+        out[count] = s_scan_list[i];
+        identify_scan_locked(&out[count++]);
+    }
+    // Also include recognized lights already on a network. They have no
+    // provisioning bearer and never become candidates for pairing.
+    for (int i = 0; i < NAME_CACHE_MAX && count < max_count; ++i) {
+        const ble_name_entry_t *e = &s_name_cache[i];
+        if (!e->used || now - e->seen > 20000) continue;
+        bool duplicate = false;
+        for (int j = 0; j < count; ++j)
+            if (!memcmp(out[j].addr, e->addr, 6)) duplicate = true;
+        if (duplicate) continue;
+        amaran_scan_dev_t *d = &out[count];
+        *d = (amaran_scan_dev_t){.used = true, .last_seen_ms = e->seen, .rssi = e->rssi};
+        memcpy(d->addr, e->addr, 6);
+        apply_scan_info(d, e);
+        identify_scan_locked(d);
+        if (d->identity.brand != BRAND_UNKNOWN) ++count;
     }
     unlock_state();
     return count;
@@ -1528,6 +1660,21 @@ static esp_err_t start_pairing_device(int slot, amaran_scan_dev_t *dev) {
         unlock_state();
         return ESP_ERR_INVALID_STATE;
     }
+    // Revalidate the latest scan response under the lock before touching
+    // slots, node records or the provisioning state (both UI and serial).
+    bool current = false;
+    for (int i = 0; i < AMARAN_SCAN_MAX_DEVS; ++i) {
+        const amaran_scan_dev_t *live = &s_scan_list[i];
+        if (!live->used || memcmp(live->uuid, dev->uuid, 16)) continue;
+        if (memcmp(live->addr, dev->addr, 6)) { current = false; break; }
+        *dev = *live;
+        current = now_ms() - live->last_seen_ms <= 20000;
+    }
+    identify_scan_locked(dev);
+    if (!s_scanning || !current || !fixture_can_pair_sidus(dev->identity, dev->bearer, dev->uuid)) {
+        unlock_state();
+        return ESP_ERR_NOT_SUPPORTED;
+    }
     if (slot == PAIR_SLOT_AUTO) slot = select_pair_slot(dev);
     if (slot < 0) {
         unlock_state();
@@ -1555,7 +1702,7 @@ static esp_err_t start_pairing_device(int slot, amaran_scan_dev_t *dev) {
     unlock_state();
 
     // Pause auxiliary BLE name scanning during provisioning so PB-ADV/PB-GATT has clean radio bandwidth
-    esp_ble_mesh_stop_ble_scanning();
+    stop_name_scan();
 
     // Remove any stale node record ONLY if it already exists
     if (bt_mesh_provisioner_get_node_with_addr(target_addr) != NULL) {

@@ -1251,7 +1251,7 @@ static void render_empty_no_lights_page(void) {
     lv_obj_set_style_text_color(t1, COL_TEXT_MAIN, 0);
 
     lv_obj_t *t2 = lv_label_create(card);
-    lv_label_set_text(t2, "点击下方按钮扫描附近已重置蓝牙的灯具并一键配对");
+    lv_label_set_text(t2, UI_SCAN_READY);
     lv_obj_set_style_text_font(t2, &ui_font_12, 0);
     lv_obj_set_style_text_color(t2, COL_TEXT_MUTED, 0);
 
@@ -2709,8 +2709,13 @@ static lv_obj_t *s_scan_status_lbl = NULL;
 static lv_timer_t *s_scan_ui_timer = NULL;
 static amaran_pair_state_t s_last_pair_state = AMARAN_PAIR_IDLE;
 static uint32_t s_last_scan_sig = 0;
-// Each button's UUID stays valid until its row is deleted on the LVGL thread.
-static uint8_t s_scan_button_uuid[AMARAN_SCAN_MAX_DEVS][AMARAN_SCAN_UUID_LEN];
+// Bind actions to the displayed device even if radio reports change order.
+static struct scan_action {
+    uint8_t uuid[AMARAN_SCAN_UUID_LEN];
+    uint8_t addr[6];
+    bool clear_model;
+    lv_obj_t *meta;
+} s_scan_actions[AMARAN_SCAN_MAX_DEVS];
 
 static void close_scan_modal(void);
 static void refresh_scan_modal_ui(bool force_list);
@@ -2739,13 +2744,28 @@ static void on_scan_rescan_click(lv_event_t *e) {
     lv_async_call(async_refresh_scan_modal, NULL);
 }
 
+static void on_scan_model_click(lv_event_t *e) {
+    const struct scan_action *action = lv_event_get_user_data(e);
+    if (amaran_mesh_confirm_ml100bi(action->addr, !action->clear_model) != ESP_OK)
+        ui_console_show_toast(UI_MODEL_ERROR);
+    lv_async_call(async_refresh_scan_modal, NULL);
+}
+
 static void on_scan_pair_btn_click(lv_event_t *e) {
     const uint8_t *uuid = lv_event_get_user_data(e);
     esp_err_t err = amaran_mesh_pair_auto_by_uuid(uuid);
     if (err != ESP_OK) {
-        ui_console_show_toast("启动配对失败，请重新扫描");
+        ui_console_show_toast(UI_SCAN_PAIR_ERROR);
     }
     lv_async_call(async_refresh_scan_modal, NULL);
+}
+
+static void update_scan_meta(lv_obj_t *label, const amaran_scan_dev_t *d) {
+    char meta[88];
+    snprintf(meta, sizeof(meta), UI_SCAN_META,
+             d->addr[0], d->addr[1], d->addr[2], d->addr[3], d->addr[4], d->addr[5],
+             d->bearer == 1 ? "PB-ADV" : d->bearer == 2 ? "PB-GATT" : "BLE", d->rssi);
+    if (strcmp(lv_label_get_text(label), meta)) lv_label_set_text(label, meta);
 }
 
 static void refresh_scan_modal_ui(bool force_list) {
@@ -2777,9 +2797,15 @@ static void refresh_scan_modal_ui(bool force_list) {
         for (size_t j = 0; j < sizeof(list[i].uuid); j++) {
             sig = (sig ^ list[i].uuid[j]) * 16777619u;
         }
-        sig ^= ((uint32_t)list[i].addr[4] << 8) | list[i].addr[5];
-        sig ^= ((uint32_t)(uint8_t)list[i].rssi << ((i & 3) * 8));
-        sig ^= (uint32_t)list[i].name[0];
+        for (size_t j = 0; j < sizeof(list[i].addr); j++)
+            sig = (sig ^ list[i].addr[j]) * 16777619u;
+        for (const char *p = list[i].name; *p; ++p)
+            sig = (sig ^ (uint8_t)*p) * 16777619u;
+        sig ^= (list[i].identity.brand << 8) | (list[i].identity.manual << 5) |
+               (list[i].paired << 4) | list[i].bearer;
+        if (list[i].identity.profile)
+            for (const char *p = list[i].identity.profile->name; *p; ++p)
+                sig = (sig ^ (uint8_t)*p) * 16777619u;
     }
 
     if (pairing_busy) {
@@ -2793,12 +2819,21 @@ static void refresh_scan_modal_ui(bool force_list) {
         lv_obj_set_style_text_color(s_scan_status_lbl, COL_RED_TEXT, 0);
     } else {
         char sbuf[64];
-        snprintf(sbuf, sizeof(sbuf), "扫描中 · 已发现 %d 台未配网灯具", count);
+        snprintf(sbuf, sizeof(sbuf), UI_SCAN_COUNT, count);
         lv_label_set_text(s_scan_status_lbl, sbuf);
         lv_obj_set_style_text_color(s_scan_status_lbl, count > 0 ? COL_GREEN : COL_TEXT_MUTED, 0);
     }
 
-    if (!force_list && sig == s_last_scan_sig) return;
+    lv_indev_t *touch = lv_indev_get_next(NULL);
+    if (!force_list && touch && lv_indev_get_state(touch) == LV_INDEV_STATE_PRESSED) return;
+    if (!force_list && sig == s_last_scan_sig) {
+        // Update RSSI without deleting the rows or resetting their scroll position.
+        if (!pairing_busy) {
+            for (int i = 0; i < count; ++i)
+                update_scan_meta(s_scan_actions[i].meta, &list[i]);
+        }
+        return;
+    }
     s_last_scan_sig = sig;
 
     lv_obj_clean(s_scan_list_box);
@@ -2832,12 +2867,12 @@ static void refresh_scan_modal_ui(bool force_list) {
         lv_obj_set_style_pad_row(box, 8, 0);
 
         lv_obj_t *t1 = lv_label_create(box);
-        lv_label_set_text(t1, "正在扫描附近未配网蓝牙灯具...");
+        lv_label_set_text(t1, UI_SCAN_EMPTY);
         lv_obj_set_style_text_font(t1, &ui_font_14, 0);
         lv_obj_set_style_text_color(t1, COL_TEXT_SUB, 0);
 
         lv_obj_t *t2 = lv_label_create(box);
-        lv_label_set_text(t2, "支持艾蒙拉 300c / Pano 120c / 25c 等 Sidus Mesh 设备，自动分配地址与类型");
+        lv_label_set_text(t2, UI_SCAN_READY);
         lv_obj_set_style_text_font(t2, &ui_font_12, 0);
         lv_obj_set_style_text_color(t2, COL_TEXT_DIM, 0);
         return;
@@ -2847,20 +2882,29 @@ static void refresh_scan_modal_ui(bool force_list) {
         const amaran_scan_dev_t *d = &list[i];
         lv_obj_t *row = lv_obj_create(s_scan_list_box);
         style_clean_box(row);
-        lv_obj_set_size(row, 620, 56);
+        lv_obj_set_size(row, 620, 54);
         lv_obj_set_style_bg_color(row, COL_BG_CARD, 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(row, 8, 0);
         lv_obj_set_style_border_width(row, 1, 0);
         lv_obj_set_style_border_color(row, COL_BORDER, 0);
         lv_obj_set_style_pad_hor(row, 12, 0);
-        lv_obj_set_style_pad_ver(row, 7, 0);
+        lv_obj_set_style_pad_ver(row, 6, 0);
 
-        char title[48];
-        if (d->name[0]) {
-            snprintf(title, sizeof(title), "%s", d->name);
+        const fixture_identity_t *id = &d->identity;
+        const char *brand = UI_SCAN_BRAND_WAIT;
+        if (id->brand == BRAND_GODOX) brand = UI_SCAN_GODOX;
+        if (id->brand == BRAND_AMARAN) brand = UI_SCAN_AMARAN;
+        if (id->brand == BRAND_SIDUS) brand = UI_SCAN_SIDUS;
+        const char *model = id->profile && id->profile->name[0] ? id->profile->name : d->name;
+        char title[104];
+        if (id->brand == BRAND_GODOX && id->profile) {
+            snprintf(title, sizeof(title), UI_SCAN_BICOLOR, brand, model,
+                     id->profile->min_k, id->profile->max_k);
+        } else if (model[0] && !(id->brand == BRAND_SIDUS && !strcmp(model, "Sidus"))) {
+            snprintf(title, sizeof(title), UI_SCAN_MODEL, brand, model);
         } else {
-            snprintf(title, sizeof(title), "Sidus Mesh 灯具 (%02X%02X)", d->addr[4], d->addr[5]);
+            snprintf(title, sizeof(title), "%s", brand);
         }
         lv_obj_t *ln = lv_label_create(row);
         lv_label_set_text(ln, title);
@@ -2870,31 +2914,41 @@ static void refresh_scan_modal_ui(bool force_list) {
         lv_obj_set_style_text_font(ln, &ui_font_14, 0);
         lv_obj_set_style_text_color(ln, COL_TEXT_MAIN, 0);
 
-        char meta[80];
-        snprintf(meta, sizeof(meta), "MAC %02X:%02X:%02X:%02X:%02X:%02X · %s · %d dBm",
-                 d->addr[0], d->addr[1], d->addr[2], d->addr[3], d->addr[4], d->addr[5],
-                 d->bearer == 1 ? "PB-ADV" : "PB-GATT", d->rssi);
         lv_obj_t *lm = lv_label_create(row);
-        lv_label_set_text(lm, meta);
+        s_scan_actions[i].meta = lm;
+        update_scan_meta(lm, d);
         lv_obj_set_pos(lm, 0, 22);
         lv_obj_set_style_text_font(lm, &ui_font_12, 0);
         lv_obj_set_style_text_color(lm, COL_TEXT_MUTED, 0);
 
         lv_obj_t *pb = lv_obj_create(row);
         style_clean_box(pb);
-        lv_obj_set_size(pb, 84, 34);
+        bool can_pair = fixture_can_pair_sidus(*id, d->bearer, d->uuid);
+        bool can_set = id->can_confirm || id->manual;
+        const char *action = d->paired ? UI_SCAN_PAIRED :
+                             id->brand == BRAND_GODOX ? UI_SCAN_KNOWN : UI_SCAN_WAIT;
+        lv_obj_set_size(pb, 112, 34);
         lv_obj_align(pb, LV_ALIGN_RIGHT_MID, 0, 0);
         lv_obj_set_style_radius(pb, 8, 0);
-        lv_obj_set_style_bg_color(pb, COL_AMBER, 0);
+        lv_obj_set_style_bg_color(pb, can_pair ? COL_AMBER : COL_BG_ELEVATED, 0);
         lv_obj_set_style_bg_opa(pb, LV_OPA_COVER, 0);
-        lv_obj_add_flag(pb, LV_OBJ_FLAG_CLICKABLE);
-        memcpy(s_scan_button_uuid[i], d->uuid, sizeof(d->uuid));
-        lv_obj_add_event_cb(pb, on_scan_pair_btn_click, LV_EVENT_CLICKED, s_scan_button_uuid[i]);
+        lv_obj_set_clickable(pb, can_pair || can_set);
+        struct scan_action *data = &s_scan_actions[i];
+        if (can_pair) {
+            action = UI_SCAN_PAIR;
+            memcpy(data->uuid, d->uuid, sizeof(d->uuid));
+            lv_obj_add_event_cb(pb, on_scan_pair_btn_click, LV_EVENT_CLICKED, data->uuid);
+        } else if (can_set) {
+            action = id->manual ? UI_SCAN_CLEAR_ML : UI_SCAN_SET_ML;
+            data->clear_model = id->manual;
+            memcpy(data->addr, d->addr, sizeof(d->addr));
+            lv_obj_add_event_cb(pb, on_scan_model_click, LV_EVENT_CLICKED, data);
+        }
 
         lv_obj_t *pbl = lv_label_create(pb);
-        lv_label_set_text(pbl, "配对");
+        lv_label_set_text(pbl, action);
         lv_obj_set_style_text_font(pbl, &ui_font_14, 0);
-        lv_obj_set_style_text_color(pbl, COL_BG_SCREEN, 0);
+        lv_obj_set_style_text_color(pbl, can_pair ? COL_BG_SCREEN : can_set ? COL_AMBER : COL_TEXT_MUTED, 0);
         lv_obj_center(pbl);
     }
 }
@@ -2948,7 +3002,7 @@ static void open_scan_modal(void) {
 
     // Header title + Close button
     lv_obj_t *title = lv_label_create(card);
-    lv_label_set_text(title, "扫描并配对蓝牙新灯 (Sidus Mesh)");
+    lv_label_set_text(title, UI_SCAN_TITLE);
     lv_obj_set_pos(title, 0, 4);
     lv_obj_set_style_text_font(title, &ui_font_16, 0);
     lv_obj_set_style_text_color(title, COL_TEXT_MAIN, 0);
@@ -2973,7 +3027,7 @@ static void open_scan_modal(void) {
 
     // Hint text (no manual slot selector needed!)
     lv_obj_t *hint = lv_label_create(card);
-    lv_label_set_text(hint, "请先在灯具机身执行「蓝牙重置 (BT Reset)」，出现后直接点击「配对」自动连接并识别类型");
+    lv_label_set_text(hint, UI_SCAN_HINT);
     lv_obj_set_pos(hint, 0, 44);
     lv_obj_set_style_text_font(hint, &ui_font_12, 0);
     lv_obj_set_style_text_color(hint, COL_TEXT_MUTED, 0);
@@ -2990,13 +3044,13 @@ static void open_scan_modal(void) {
     lv_obj_set_style_border_color(s_scan_list_box, COL_BORDER, 0);
     lv_obj_set_style_pad_all(s_scan_list_box, 10, 0);
     lv_obj_set_flex_flow(s_scan_list_box, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(s_scan_list_box, 8, 0);
+    lv_obj_set_style_pad_row(s_scan_list_box, 5, 0);
     lv_obj_add_flag(s_scan_list_box, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(s_scan_list_box, LV_DIR_VER);
 
     // Footer status + Rescan button
     s_scan_status_lbl = lv_label_create(card);
-    lv_label_set_text(s_scan_status_lbl, "扫描中 · 已发现 0 台未配网灯具");
+    lv_label_set_text_fmt(s_scan_status_lbl, UI_SCAN_COUNT, 0);
     lv_obj_align(s_scan_status_lbl, LV_ALIGN_BOTTOM_LEFT, 2, -8);
     lv_obj_set_style_text_font(s_scan_status_lbl, &ui_font_14, 0);
     lv_obj_set_style_text_color(s_scan_status_lbl, COL_TEXT_MUTED, 0);

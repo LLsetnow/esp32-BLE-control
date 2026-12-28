@@ -23,7 +23,6 @@ typedef struct {
     uint8_t master_dimmer;
     bool flag;
     char action[48];
-    char extra[64];
 } ble_msg_t;
 
 typedef struct {
@@ -114,7 +113,7 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
                 }
             }
         }
-        ESP_LOGI(TAG, "[MASTER SYNC] Grand Master -> %u%% | %s", m->master_dimmer, m->extra);
+        ESP_LOGI(TAG, "[MASTER SYNC] Grand Master -> %u%%", m->master_dimmer);
         break;
     case BLE_CMD_BLACKOUT:
         if (amaran_mesh_is_ready()) {
@@ -274,11 +273,6 @@ void ble_mock_emit_master(uint8_t master_dimmer, bool immediate) {
     m.type = BLE_CMD_MASTER_SYNC;
     m.throttle_slot = immediate ? -1 : 15;
     m.master_dimmer = master_dimmer;
-    snprintf(m.extra, sizeof(m.extra), "300c:%u%% 120c:%u%% 25c:%u%% MB100:%u%%",
-             fixture_get_effective_intensity(&g_console.fixtures[0]),
-             fixture_get_effective_intensity(&g_console.fixtures[1]),
-             fixture_get_effective_intensity(&g_console.fixtures[2]),
-             fixture_get_effective_intensity(&g_console.fixtures[3]));
     enqueue_msg(&m);
 }
 

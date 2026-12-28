@@ -98,7 +98,7 @@ static void init_default_fixtures(void) {
     f2->rssi = 0; f2->paired = false; f2->connected = false; f2->last_seen_ms = 0;
 
     fixture_t *f3 = &g_console.fixtures[3];
-    f3->id = 3; strcpy(f3->name, "MB100Bi 顶灯"); strcpy(f3->brand, "Bi-Color");
+    f3->id = 3; strcpy(f3->name, "ML100Bi"); strcpy(f3->brand, "Godox");
     strcpy(f3->proto_label, "BLE"); strcpy(f3->addr, "--");
     f3->type = FIXTURE_TYPE_BI_COLOR; f3->proto = PROTO_BLE_GATT;
     f3->on = true; f3->mode = LIGHT_MODE_CCT; f3->intensity = 60; f3->cct = 4500;

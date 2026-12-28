@@ -205,6 +205,18 @@ static void handle_mesh_cmd(const char *arg) {
         return;
     }
 
+    if (strcmp(arg, "SLOTS") == 0) {
+        const amaran_mesh_cfg_t *cfg = amaran_mesh_get_cfg();
+        for (int i = 0; i < AMARAN_SLOT_COUNT; ++i) {
+            if (!cfg->slot_paired[i]) continue;
+            const uint8_t *mac = cfg->slot_mac[i];
+            debug_reply("SLOT %d %02X:%02X:%02X:%02X:%02X:%02X addr=0x%04X model=%s name=%s\n",
+                        i, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], cfg->slot_addr[i],
+                        amaran_profile(amaran_mesh_model(i))->name, cfg->slot_name[i]);
+        }
+        return;
+    }
+
     if (strcmp(arg, "SCAN ON") == 0) {
         amaran_mesh_scan_start();
         debug_reply("OK:MESH_SCAN=1\n");
@@ -222,13 +234,17 @@ static void handle_mesh_cmd(const char *arg) {
         int n = amaran_mesh_get_scan_list(list, AMARAN_SCAN_MAX_DEVS);
         debug_reply("SCAN_COUNT %d\n", n);
         for (int i = 0; i < n; i++) {
-            debug_reply("SCAN_DEV %d %02X:%02X:%02X:%02X:%02X:%02X rssi=%d bearer=%s name=%s\n",
+            static const char *brands[] = {"unknown", "amaran", "sidus", "godox", "conflict"};
+            const fixture_identity_t *id = &list[i].identity;
+            debug_reply("SCAN_DEV %d %02X:%02X:%02X:%02X:%02X:%02X rssi=%d bearer=%s name=%s brand=%s model=%s manual=%d pairable=%d\n",
                         i,
                         list[i].addr[0], list[i].addr[1], list[i].addr[2],
                         list[i].addr[3], list[i].addr[4], list[i].addr[5],
                         list[i].rssi,
-                        list[i].bearer == 1 ? "PB-ADV" : "PB-GATT",
-                        list[i].name[0] ? list[i].name : "-");
+                        list[i].bearer == 1 ? "PB-ADV" : list[i].bearer == 2 ? "PB-GATT" : "-",
+                        list[i].name[0] ? list[i].name : "-", brands[id->brand],
+                        id->profile && id->profile->name[0] ? id->profile->name : "-", id->manual,
+                        fixture_can_pair_sidus(*id, list[i].bearer, list[i].uuid));
         }
         return;
     }

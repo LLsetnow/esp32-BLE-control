@@ -13,7 +13,7 @@
 | 设备型号 | 底层通信协议 | 控制难度 | 接入方案 |
 | :--- | :--- | :--- | :--- |
 | **艾蒙拉 25c/x、Pano 120c、300c** | **Telink 私有 BLE Mesh**（Sidus Mesh，Opcode `0x26`） | ⭐⭐ 较易 | 参考 `wesbos/amaran-BLE-control`，从 `amaran.db` 提取 `NetKey`/`AppKey` 与 Unicast 地址，ESP32 直接加入 Mesh 实现双向控制与状态同步。 |
-| **MB100Bi**（常亮灯） | **Telink BLE Mesh**（Proxy `0x1828`）或 **标准 BLE GATT** | ⭐⭐⭐ 中等 | 若为神牛 BLE Mesh 灯，参考 `SegulaLabs/ha-godox-ble-mesh`；若为普通 GATT 协议，通过安卓蓝牙 HCI 日志抓包还原特征值读写指令。 |
+| **ML100Bi**（常亮灯） | **BLE Mesh**（实测 GD_LED） | ⭐⭐⭐ 中等 | 已支持品牌识别、按 MAC 确认型号和显示色温范围。配对、状态读取、亮度和色温控制待验证。 |
 | **神牛 AD200 闪光灯** | **神牛 2.4GHz X 无线系统**（无内置蓝牙） | ⭐⭐⭐⭐ 较难 | 需借助带蓝牙的神牛引闪器（如 **X2T / XPro II**）作为中继：ESP32 通过 BLE 控制引闪器，引闪器转 2.4GHz 控制 AD200 功率与造型灯。 |
 
 ---
@@ -64,7 +64,7 @@
 - [ ] **阶段 2：打通艾蒙拉（25c/x、Pano 120c、300c）控制**
   - 使用 `wesbos/amaran-BLE-control` 脚本从 `amaran.db` 提取 `NetKey`、`AppKey` 及灯具地址。
   - 剥离 `esp32-firmware/` 中的 Wi-Fi/MQTT，将 `telink.c` 及状态监听补丁移植到 ESP32-S3 工程。
-- [ ] **阶段 3：抓包并接入 MB100Bi**
+- [ ] **阶段 3：抓包并接入 ML100Bi**
   - 安卓端开启蓝牙 HCI 日志抓取官方 App 控灯包，Wireshark 分析后用 nRF Connect 验证指令，再写入 ESP32 驱动层。
 - [ ] **阶段 4：接入神牛 AD200 闪光灯中继**
   - 抓取 Godox Flash App 与 X2T/XPro II 引闪器的 BLE GATT 通信包（功率、造型灯、引闪），实现引闪器客户端驱动。
