@@ -1,5 +1,5 @@
-import {WEB_VERSION,BASE_COMMIT,SERVICES,SERVICE_IDS,COMMANDS,classify,parseFirmwareLine,makeReport,uartReadBrightness,validateBrightnessResponse,hex} from './diagnostics.js';
-import {CATALOG} from './catalog.js';
+import {WEB_VERSION,BASE_COMMIT,SERVICES,SERVICE_IDS,COMMANDS,classify,parseFirmwareLine,makeReport,uartReadBrightness,validateBrightnessResponse,hex} from './diagnostics.js?v=0.2.0';
+import {CATALOG} from './catalog.js?v=0.2.0';
 const $=id=>document.getElementById(id);
 function fillSelect(el,options,placeholder){el.replaceChildren();el.add(new Option(placeholder,''));for(const v of options)el.add(new Option(v,v));el.disabled=!options.length}
 function initCatalog(){fillSelect($('brand'),Object.keys(CATALOG),'请选择厂商');$('brand').addEventListener('change',()=>{const series=Object.keys(CATALOG[$('brand').value]||{});fillSelect($('series'),[...series,'其他 / 未知'],'请选择系列');fillSelect($('fixtureModel'),[],'请先选择系列')});$('series').addEventListener('change',()=>{const models=CATALOG[$('brand').value]?.[$('series').value]||[];fillSelect($('fixtureModel'),[...models,'其他 / 未知'],'请选择型号')});}
