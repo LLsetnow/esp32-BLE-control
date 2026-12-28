@@ -6,7 +6,7 @@
 #include "amaran_telink.h"
 #include "fixture_identity.h"
 
-#define AMARAN_SLOT_COUNT     5
+#define AMARAN_SLOT_COUNT     10
 #define AMARAN_SCAN_MAX_DEVS  12
 #define AMARAN_SCAN_UUID_LEN  16
 

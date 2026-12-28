@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include "amaran_profile.h"
 
-#define FIXTURE_COUNT      5
+#define FIXTURE_COUNT      10
 #define SCENE_COUNT        6
 #define AD200_STEP_COUNT   25
 #define FX_COUNT           6

@@ -12,7 +12,16 @@
 
 static const char *TAG = "MODEL";
 static const char *NVS_NS = "light_console";
-static const char *NVS_KEY_SCENES = "scenes_v1";
+static const char *NVS_KEY_SCENES = "scenes_v2";
+static const char *NVS_KEY_SCENES_V1 = "scenes_v1";
+
+typedef struct {
+    uint8_t id;
+    char name[32];
+    char desc[64];
+    uint8_t master_dimmer;
+    fixture_snapshot_t snaps[5];
+} scene_v1_t;
 
 console_state_t g_console;
 
@@ -140,6 +149,31 @@ static void init_default_fixtures(void) {
     f4->power_idx = 13; f4->ttl_ev_tenths = 0; f4->multi_hz = 5; f4->multi_times = 5;
     f4->model_on = true; f4->model_int = 50;
     f4->rssi = 0; f4->paired = false; f4->connected = false;
+
+    for (int i = 5; i < FIXTURE_COUNT; i++) {
+        fixture_t *f = &g_console.fixtures[i];
+        f->id = (uint8_t)i;
+        snprintf(f->name, sizeof(f->name), "灯具 %d", i + 1);
+        strcpy(f->brand, "艾蒙拉");
+        strcpy(f->proto_label, "Mesh");
+        strcpy(f->addr, "--");
+        f->mesh_addr = 0;
+        f->type = FIXTURE_TYPE_RGB_CCT;
+        f->proto = PROTO_AMARAN_MESH;
+        f->on = true;
+        f->mode = LIGHT_MODE_CCT;
+        f->intensity = 50;
+        f->cct = 5600;
+        f->gm = 0;
+        f->hue = 28;
+        f->sat = 85;
+        f->fx = 0;
+        f->fx_speed = 5;
+        f->rssi = 0;
+        f->paired = false;
+        f->connected = false;
+        f->last_seen_ms = 0;
+    }
 }
 
 static fixture_snapshot_t make_const_snap(bool on, light_mode_t mode, uint8_t intensity,
@@ -214,12 +248,21 @@ static void init_default_scenes(void) {
     s4->snaps[4] = make_flash_snap(true,  15, true, 60);
 
     scene_t *s5 = &g_console.scenes[5];
-    s5->id = 5; strcpy(s5->name, "全关待机"); strcpy(s5->desc, "关闭全部 5 盏灯具输出"); s5->master_dimmer = 100;
+    s5->id = 5; strcpy(s5->name, "全关待机"); strcpy(s5->desc, "关闭全部灯具输出"); s5->master_dimmer = 100;
     s5->snaps[0] = make_const_snap(false, LIGHT_MODE_CCT, 0,  5600, 0, 28,  85);
     s5->snaps[1] = make_const_snap(false, LIGHT_MODE_CCT, 0,  5600, 0, 315, 90);
     s5->snaps[2] = make_const_snap(false, LIGHT_MODE_CCT, 0,  3200, 0, 205, 85);
     s5->snaps[3] = make_const_snap(false, LIGHT_MODE_CCT, 0,  4500, 0, 0,   0);
     s5->snaps[4] = make_flash_snap(false, 13, false, 0);
+
+    for (int i = 5; i < FIXTURE_COUNT; i++) {
+        s0->snaps[i] = make_const_snap(true,  LIGHT_MODE_CCT, 45, 4200, 0, 28,  85);
+        s1->snaps[i] = make_const_snap(true,  LIGHT_MODE_CCT, 60, 5600, 0, 28,  85);
+        s2->snaps[i] = make_const_snap(true,  LIGHT_MODE_HSI, 70, 5600, 0, (i & 1) ? 318 : 195, 90);
+        s3->snaps[i] = make_const_snap(true,  LIGHT_MODE_HSI, 60, 3200, 0, (i & 1) ? 198 : 28,  88);
+        s4->snaps[i] = make_const_snap(false, LIGHT_MODE_CCT, 0,  5600, 0, 28,  85);
+        s5->snaps[i] = make_const_snap(false, LIGHT_MODE_CCT, 0,  5600, 0, 28,  85);
+    }
 }
 
 void console_model_reset_defaults(void) {
@@ -256,8 +299,33 @@ bool console_model_load_scenes_nvs(void) {
     if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
     size_t sz = sizeof(g_console.scenes);
     esp_err_t err = nvs_get_blob(h, NVS_KEY_SCENES, g_console.scenes, &sz);
+    if (err == ESP_OK && sz == sizeof(g_console.scenes)) {
+        nvs_close(h);
+        return true;
+    }
+
+    scene_v1_t v1[SCENE_COUNT];
+    size_t sz1 = sizeof(v1);
+    err = nvs_get_blob(h, NVS_KEY_SCENES_V1, v1, &sz1);
     nvs_close(h);
-    return (err == ESP_OK && sz == sizeof(g_console.scenes));
+    if (err == ESP_OK && sz1 == sizeof(v1)) {
+        for (int s = 0; s < SCENE_COUNT; s++) {
+            g_console.scenes[s].id = v1[s].id;
+            memcpy(g_console.scenes[s].name, v1[s].name, sizeof(g_console.scenes[s].name));
+            memcpy(g_console.scenes[s].desc, v1[s].desc, sizeof(g_console.scenes[s].desc));
+            if (strcmp(g_console.scenes[s].desc, "关闭全部 5 盏灯具输出") == 0) {
+                strcpy(g_console.scenes[s].desc, "关闭全部灯具输出");
+            }
+            g_console.scenes[s].master_dimmer = v1[s].master_dimmer;
+            for (int k = 0; k < 5; k++) {
+                g_console.scenes[s].snaps[k] = v1[s].snaps[k];
+            }
+        }
+        console_model_save_scenes_nvs();
+        ESP_LOGI(TAG, "Migrated scenes_v1 (5 slots) to scenes_v2 (%d slots)", FIXTURE_COUNT);
+        return true;
+    }
+    return false;
 }
 
 uint8_t fixture_get_effective_intensity(const fixture_t *f) {

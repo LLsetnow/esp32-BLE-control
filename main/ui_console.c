@@ -344,6 +344,22 @@ static lv_obj_t *s_mix_reset_lbl = NULL;
 static lv_obj_t *s_val_bright = NULL;
 static lv_obj_t *s_fill_bright = NULL;
 
+// Scroll containers & preserved scroll positions across refreshes
+static lv_obj_t *s_ctrl_list = NULL;
+static int32_t s_ctrl_list_scroll_y = 0;
+static lv_obj_t *s_mixer_strips = NULL;
+static int32_t s_mixer_scroll_x = 0;
+static lv_obj_t *s_settings_list = NULL;
+static int32_t s_settings_list_scroll_y = 0;
+
+// Mixer fader gesture disambiguation: horizontal swipe scrolls channels; vertical drag adjusts fader
+static struct {
+    lv_obj_t *track;
+    lv_point_t start_pt;
+    bool locked_vert;
+    bool aborted;
+} s_fader_drag;
+
 // Scene long-press tracking
 typedef struct {
     uint8_t scene_id;
@@ -370,6 +386,42 @@ static void update_header_ui(void);
 static void style_clean_box(lv_obj_t *obj) {
     lv_obj_remove_style_all(obj);
     lv_obj_set_scrollable(obj, false);
+}
+
+static void on_ctrl_list_scroll(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    if (obj == s_ctrl_list) s_ctrl_list_scroll_y = lv_obj_get_scroll_y(obj);
+}
+
+static void on_mixer_strips_scroll(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    if (obj == s_mixer_strips) s_mixer_scroll_x = lv_obj_get_scroll_x(obj);
+}
+
+static void on_settings_list_scroll(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    if (obj == s_settings_list) s_settings_list_scroll_y = lv_obj_get_scroll_y(obj);
+}
+
+static void configure_scroll_container(lv_obj_t *obj, lv_dir_t dir, lv_event_cb_t scroll_cb) {
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(obj, dir);
+    lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_bg_color(obj, COL_TEXT_DIM, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_70, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(obj, 3, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(obj, 4, LV_PART_SCROLLBAR);
+    if (dir == LV_DIR_VER) {
+        lv_obj_set_style_pad_right(obj, 2, LV_PART_SCROLLBAR);
+        lv_obj_set_style_pad_ver(obj, 6, LV_PART_SCROLLBAR);
+    } else {
+        lv_obj_set_style_pad_bottom(obj, 2, LV_PART_SCROLLBAR);
+        lv_obj_set_style_pad_hor(obj, 10, LV_PART_SCROLLBAR);
+    }
+    if (scroll_cb) {
+        lv_obj_add_event_cb(obj, scroll_cb, LV_EVENT_SCROLL, NULL);
+        lv_obj_add_event_cb(obj, scroll_cb, LV_EVENT_SCROLL_END, NULL);
+    }
 }
 
 static lv_obj_t *create_fixture_name_label(lv_obj_t *parent, const fixture_t *f,
@@ -413,6 +465,12 @@ static void clear_panel_refs(void) {
 static void clear_page_refs(void) {
     clear_panel_refs();
     s_control_panel = NULL;
+    s_ctrl_list = NULL;
+    s_mixer_strips = NULL;
+    s_settings_list = NULL;
+    s_fader_drag.track = NULL;
+    s_fader_drag.locked_vert = false;
+    s_fader_drag.aborted = false;
     s_selection_pending = false;
     memset(s_cards, 0, sizeof(s_cards));
     memset(s_card_bars, 0, sizeof(s_card_bars));
@@ -932,7 +990,7 @@ static void on_wheel_touch(lv_event_t *e) {
     sync_card_preview(f);
     char act[32];
     snprintf(act, sizeof(act), "色轮 H%u° S%u%%", f->hue, f->sat);
-    ble_mock_emit_fixture(f, act, 11);
+    ble_mock_emit_fixture(f, act, 2 * FIXTURE_COUNT + 1);
 }
 
 static void on_slider_cct_touch(lv_event_t *e) {
@@ -954,7 +1012,7 @@ static void on_slider_cct_touch(lv_event_t *e) {
     sync_card_preview(f);
     char act[24];
     snprintf(act, sizeof(act), "色温 %uK", f->cct);
-    ble_mock_emit_fixture(f, act, 5 + f->id);
+    ble_mock_emit_fixture(f, act, FIXTURE_COUNT + f->id);
 }
 
 static void format_gm(const fixture_t *f, char *buf, size_t size) {
@@ -981,7 +1039,7 @@ static void on_slider_gm_touch(lv_event_t *e) {
     if (s_val_gm) lv_label_set_text(s_val_gm, txt);
     char act[32];
     snprintf(act, sizeof(act), "G/M %s", txt);
-    ble_mock_emit_fixture(f, act, 10);
+    ble_mock_emit_fixture(f, act, 2 * FIXTURE_COUNT + 0);
 }
 
 static void on_slider_hue_touch(lv_event_t *e) {
@@ -1002,7 +1060,7 @@ static void on_slider_hue_touch(lv_event_t *e) {
     sync_card_preview(f);
     char act[24];
     snprintf(act, sizeof(act), "色相 %u°", val);
-    ble_mock_emit_fixture(f, act, 11);
+    ble_mock_emit_fixture(f, act, 2 * FIXTURE_COUNT + 1);
 }
 
 static void on_slider_sat_touch(lv_event_t *e) {
@@ -1020,7 +1078,7 @@ static void on_slider_sat_touch(lv_event_t *e) {
     sync_card_preview(f);
     char act[24];
     snprintf(act, sizeof(act), "饱和度 %u%%", val);
-    ble_mock_emit_fixture(f, act, 12);
+    ble_mock_emit_fixture(f, act, 2 * FIXTURE_COUNT + 2);
 }
 
 static void on_gel_click(lv_event_t *e) {
@@ -1060,7 +1118,7 @@ static void on_slider_fxspd_touch(lv_event_t *e) {
     }
     char act[24];
     snprintf(act, sizeof(act), "特效速度 Lv.%u", val);
-    ble_mock_emit_fixture(f, act, 13);
+    ble_mock_emit_fixture(f, act, 2 * FIXTURE_COUNT + 3);
 }
 
 // --- AD200 Flash Events ---
@@ -1157,7 +1215,7 @@ static void on_slider_model_int_touch(lv_event_t *e) {
     }
     char act[28];
     snprintf(act, sizeof(act), "造型灯亮度 %u%%", val);
-    ble_mock_emit_fixture(f, act, 14);
+    ble_mock_emit_fixture(f, act, 2 * FIXTURE_COUNT + 4);
 }
 
 static void on_flash_test_click(lv_event_t *e) {
@@ -1383,9 +1441,10 @@ static void render_control_page(void) {
 
     fixture_t *sel = &g_console.fixtures[g_console.selected_fixture_id];
 
-    // --- Left Fixture List (240 x 436) ---
+    // --- Left Fixture List (240 x 436, vertically scrollable for up to 10 fixtures) ---
     lv_obj_t *list = lv_obj_create(s_content);
     style_clean_box(list);
+    s_ctrl_list = list;
     lv_obj_set_pos(list, 0, 0);
     lv_obj_set_size(list, 240, 436);
     lv_obj_set_style_bg_color(list, COL_BG_LIST, 0);
@@ -1396,6 +1455,7 @@ static void render_control_page(void) {
     lv_obj_set_style_pad_all(list, 8, 0);
     lv_obj_set_style_pad_row(list, 7, 0);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    configure_scroll_container(list, LV_DIR_VER, on_ctrl_list_scroll);
 
     fixture_list_t fixtures = console_model_fixture_list();
     for (int row = 0; row < fixtures.count; ++row) {
@@ -1491,6 +1551,12 @@ static void render_control_page(void) {
         lv_obj_set_style_text_font(al, &ui_font_14, 0);
         lv_obj_set_style_text_color(al, COL_TEXT_MUTED, 0);
         lv_obj_center(al);
+    }
+
+    if (s_ctrl_list_scroll_y > 0) {
+        lv_obj_update_layout(list);
+        lv_obj_scroll_to_y(list, s_ctrl_list_scroll_y, LV_ANIM_OFF);
+        s_ctrl_list_scroll_y = lv_obj_get_scroll_y(list);
     }
 
     // --- Right Control Panel (560 x 436) ---
@@ -2127,7 +2193,7 @@ static void populate_control_panel(lv_obj_t *panel) {
 }
 
 // ============================================================================
-// Page 2: Mixer View (5 Vertical Faders + Amber Divider + MASTER Fader)
+// Page 2: Mixer View (Scrollable Channel Faders + Amber Divider + MASTER Fader)
 // ============================================================================
 static void sync_all_mixer_eff_ui(lv_event_t *e) {
     bool scaled = (g_console.master_dimmer < 100);
@@ -2163,7 +2229,68 @@ static fixture_t *mixer_event_fixture(lv_event_t *e) {
     return &g_console.fixtures[fid];
 }
 
+static void bind_mixer_fader(lv_obj_t *track, lv_event_cb_t cb, void *data) {
+    lv_obj_add_event_cb(track, cb, LV_EVENT_PRESSED, data);
+    lv_obj_add_event_cb(track, cb, LV_EVENT_PRESSING, data);
+    lv_obj_add_event_cb(track, cb, LV_EVENT_RELEASED, data);
+    lv_obj_add_event_cb(track, cb, LV_EVENT_PRESS_LOST, data);
+    lv_obj_add_event_cb(track, cb, LV_EVENT_VALUE_CHANGED, data);
+}
+
 static void on_mixer_fader_touch(lv_event_t *e) {
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_obj_t *track = lv_event_get_target(e);
+
+    if (code != LV_EVENT_VALUE_CHANGED) {
+        lv_indev_t *indev = lv_indev_active();
+        lv_point_t pt = {0, 0};
+        if (indev) lv_indev_get_point(indev, &pt);
+
+        if (code == LV_EVENT_PRESSED) {
+            s_fader_drag.track = track;
+            s_fader_drag.start_pt = pt;
+            s_fader_drag.locked_vert = false;
+            s_fader_drag.aborted = false;
+            return;
+        }
+        if (code == LV_EVENT_PRESS_LOST) {
+            lv_obj_add_flag(track, LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+            if (s_fader_drag.track == track) {
+                s_fader_drag.aborted = true;
+                s_fader_drag.track = NULL;
+            }
+            return;
+        }
+        if (code == LV_EVENT_PRESSING) {
+            if (s_fader_drag.track != track || s_fader_drag.aborted) return;
+            if (indev && lv_indev_get_scroll_obj(indev) != NULL) {
+                s_fader_drag.aborted = true;
+                return;
+            }
+            if (!s_fader_drag.locked_vert) {
+                int32_t dx = abs(pt.x - s_fader_drag.start_pt.x);
+                int32_t dy = abs(pt.y - s_fader_drag.start_pt.y);
+                if (dy >= 6 && dy >= dx) {
+                    s_fader_drag.locked_vert = true;
+                    lv_obj_clear_flag(track, LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+                } else {
+                    return;
+                }
+            }
+        } else if (code == LV_EVENT_RELEASED) {
+            lv_obj_add_flag(track, LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+            bool is_tap = (s_fader_drag.track == track && !s_fader_drag.aborted &&
+                           !s_fader_drag.locked_vert &&
+                           (!indev || lv_indev_get_scroll_obj(indev) == NULL) &&
+                           abs(pt.x - s_fader_drag.start_pt.x) < 10 &&
+                           abs(pt.y - s_fader_drag.start_pt.y) < 10);
+            s_fader_drag.track = NULL;
+            s_fader_drag.locked_vert = false;
+            s_fader_drag.aborted = false;
+            if (!is_tap) return;
+        }
+    }
+
     fixture_t *f = mixer_event_fixture(e);
     if (!f) return;
     uint8_t fid = f->id;
@@ -2295,6 +2422,21 @@ static void render_mixer_page(void) {
 
     bool scaled = (g_console.master_dimmer < 100);
 
+    // Horizontally scrollable channel strip container (left of amber divider at x=648)
+    lv_obj_t *strips = lv_obj_create(s_content);
+    style_clean_box(strips);
+    s_mixer_strips = strips;
+    lv_obj_set_pos(strips, 0, 0);
+    lv_obj_set_size(strips, 644, 436);
+    lv_obj_set_style_pad_left(strips, 8, 0);
+    lv_obj_set_style_pad_right(strips, 8, 0);
+    lv_obj_set_style_pad_top(strips, 10, 0);
+    lv_obj_set_style_pad_bottom(strips, 10, 0);
+    lv_obj_set_style_pad_column(strips, 6, 0);
+    lv_obj_set_flex_flow(strips, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(strips, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    configure_scroll_container(strips, LV_DIR_HOR, on_mixer_strips_scroll);
+
     // Sort columns only. Fader references and input events use the original slot.
     for (int col = 0; col < fixtures.count; ++col) {
         int i = fixtures.slots[col];
@@ -2306,17 +2448,16 @@ static void render_mixer_page(void) {
         lv_color_t dot_col = online ? lv_color_hex(fixture_get_color24(f, false)) : COL_BORDER;
         bool pwr_on = online && f->on && !g_console.blackout;
 
-        lv_obj_t *strip = lv_obj_create(s_content);
+        lv_obj_t *strip = lv_obj_create(strips);
         style_clean_box(strip);
-        lv_obj_set_pos(strip, 10 + col * 127, 10);
-        lv_obj_set_size(strip, 120, 416);
+        lv_obj_set_size(strip, 118, 416);
         lv_obj_set_style_bg_color(strip, COL_BG_CARD, 0);
         lv_obj_set_style_bg_opa(strip, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(strip, 12, 0);
         lv_obj_set_style_border_width(strip, 1, 0);
         lv_obj_set_style_border_color(strip, COL_BORDER, 0);
         lv_obj_set_style_pad_ver(strip, 10, 0);
-        lv_obj_set_style_pad_hor(strip, 6, 0);
+        lv_obj_set_style_pad_hor(strip, 5, 0);
         lv_obj_set_flex_flow(strip, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(strip, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
@@ -2381,7 +2522,7 @@ static void render_mixer_page(void) {
         lv_obj_set_style_border_color(tr, COL_BORDER, 0);
         lv_obj_set_disabled(tr, !online);
         lv_obj_set_clickable(tr, online);
-        if (online) bind_slider(tr, on_mixer_fader_touch, (void *)(uintptr_t)f->id);
+        if (online) bind_mixer_fader(tr, on_mixer_fader_touch, (void *)(uintptr_t)f->id);
 
         // Base fill
         lv_obj_t *bf = lv_obj_create(tr);
@@ -2439,6 +2580,12 @@ static void render_mixer_page(void) {
         lv_obj_set_style_text_font(bl, &ui_font_14, 0);
         lv_obj_set_style_text_color(bl, pwr_on ? COL_GREEN : COL_TEXT_DIM, 0);
         lv_obj_center(bl);
+    }
+
+    if (s_mixer_scroll_x > 0) {
+        lv_obj_update_layout(strips);
+        lv_obj_scroll_to_x(strips, s_mixer_scroll_x, LV_ANIM_OFF);
+        s_mixer_scroll_x = lv_obj_get_scroll_x(strips);
     }
 
     // Vertical Amber Divider
@@ -2656,13 +2803,13 @@ static void render_scenes_page(void) {
         lv_obj_set_style_bg_opa(fdiv, LV_OPA_COVER, 0);
         lv_obj_clear_flag(fdiv, LV_OBJ_FLAG_CLICKABLE);
 
-        // 5 Color Dots
+        // Fixture Color Dots (2x5 grid for up to 10 fixtures)
         for (int k = 0; k < FIXTURE_COUNT; k++) {
             uint32_t c24 = snapshot_get_color24(&g_console.fixtures[k], &sc->snaps[k]);
             lv_obj_t *dot = lv_obj_create(card);
             style_clean_box(dot);
-            lv_obj_set_pos(dot, 14 + k * 20, 144);
-            lv_obj_set_size(dot, 14, 14);
+            lv_obj_set_pos(dot, 14 + (k % 5) * 17, 139 + (k / 5) * 15);
+            lv_obj_set_size(dot, 11, 11);
             lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
             lv_obj_set_style_bg_color(dot, lv_color_hex(c24), 0);
             lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
@@ -2690,7 +2837,7 @@ static void render_scenes_page(void) {
     }
 
     lv_obj_t *foot = lv_label_create(s_content);
-    lv_label_set_text(foot, "单击卡片一键应用 5 盏灯参数与总推子比例 · 长按 1.2 秒覆盖保存当前布光");
+    lv_label_set_text(foot, "单击卡片一键应用全部灯具参数与总推子比例 · 长按 1.2 秒覆盖保存当前布光");
     lv_obj_set_style_text_font(foot, &ui_font_12, 0);
     lv_obj_set_style_text_color(foot, COL_TEXT_DIM, 0);
     lv_obj_align(foot, LV_ALIGN_BOTTOM_MID, 0, -10);
@@ -3333,7 +3480,7 @@ static void render_settings_page(void) {
     lv_obj_set_style_text_color(c3_t, COL_TEXT_MAIN, 0);
 
     lv_obj_t *c3_d = lv_label_create(c3);
-    lv_label_set_text(c3_d, "重置全部 5 盏灯具参数、总推子及 6 组片场场景");
+    lv_label_set_text(c3_d, "重置全部灯具参数、总推子及 6 组片场场景");
     lv_obj_set_pos(c3_d, 0, 26);
     lv_obj_set_width(c3_d, 349);
     lv_obj_set_style_text_font(c3_d, &ui_font_12, 0);
@@ -3416,15 +3563,24 @@ static void render_settings_page(void) {
         lv_obj_set_style_text_font(et2, &ui_font_12, 0);
         lv_obj_set_style_text_color(et2, COL_TEXT_DIM, 0);
     } else {
+        lv_obj_t *node_list = lv_obj_create(rc);
+        style_clean_box(node_list);
+        s_settings_list = node_list;
+        lv_obj_set_pos(node_list, 0, 30);
+        lv_obj_set_size(node_list, 351, 294);
+        lv_obj_set_flex_flow(node_list, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(node_list, 7, 0);
+        lv_obj_set_style_pad_right(node_list, 4, 0);
+        configure_scroll_container(node_list, LV_DIR_VER, on_settings_list_scroll);
+
         for (int row_idx = 0; row_idx < paired_cnt; ++row_idx) {
             int i = fixtures.slots[row_idx];
             const fixture_t *f = &g_console.fixtures[i];
             bool online = row_idx < online_cnt;
 
-            lv_obj_t *row = lv_obj_create(rc);
+            lv_obj_t *row = lv_obj_create(node_list);
             style_clean_box(row);
-            lv_obj_set_pos(row, 0, 30 + row_idx * 58);
-            lv_obj_set_size(row, 349, 51);
+            lv_obj_set_size(row, 345, 51);
             lv_obj_set_style_bg_color(row, COL_BG_BAR, 0);
             lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
             lv_obj_set_style_radius(row, 10, 0);
@@ -3433,7 +3589,7 @@ static void render_settings_page(void) {
             lv_obj_set_style_pad_hor(row, 12, 0);
             lv_obj_set_style_pad_ver(row, 6, 0);
 
-            lv_obj_t *rn = create_fixture_name_label(row, f, 180, &ui_font_14);
+            lv_obj_t *rn = create_fixture_name_label(row, f, 176, &ui_font_14);
             lv_obj_set_pos(rn, 0, 0);
             if (!online) lv_obj_set_style_text_color(rn, COL_TEXT_DIM, 0);
 
@@ -3484,6 +3640,12 @@ static void render_settings_page(void) {
             lv_obj_set_style_text_font(brml, &ui_font_12, 0);
             lv_obj_set_style_text_color(brml, COL_RED_TEXT, 0);
             lv_obj_center(brml);
+        }
+
+        if (s_settings_list_scroll_y > 0) {
+            lv_obj_update_layout(node_list);
+            lv_obj_scroll_to_y(node_list, s_settings_list_scroll_y, LV_ANIM_OFF);
+            s_settings_list_scroll_y = lv_obj_get_scroll_y(node_list);
         }
     }
 
@@ -3556,9 +3718,12 @@ static void remote_sync_timer_cb(lv_timer_t *t) {
         s_remote_dirty = true;
     }
     if (!s_remote_dirty || (s_model_picker && lv_dropdown_is_open(s_model_picker))) return;
-    // Keep the active drag / long press alive while other fixtures report status.
+    // Keep the active drag / long press / scroll momentum alive while other fixtures report status.
     lv_indev_t *touch = lv_indev_get_next(NULL);
     if (touch && lv_indev_get_state(touch) == LV_INDEV_STATE_PRESSED) return;
+    if ((s_ctrl_list && lv_obj_is_scrolling(s_ctrl_list)) ||
+        (s_mixer_strips && lv_obj_is_scrolling(s_mixer_strips)) ||
+        (s_settings_list && lv_obj_is_scrolling(s_settings_list))) return;
     s_remote_dirty = false;
     render_screen();
 }
@@ -3810,6 +3975,9 @@ void ui_console_select_fixture(uint8_t fixture_id) {
     if (!s_control_panel || !s_cards[fixture_id]) {
         render_control_page();
         return;
+    }
+    if (s_ctrl_list) {
+        lv_obj_scroll_to_view(s_cards[fixture_id], LV_ANIM_ON);
     }
     s_selection_pending = true;
     render_control_panel();
