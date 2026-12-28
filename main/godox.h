@@ -20,6 +20,9 @@ const godox_model_t *godox_lookup(uint16_t radio);
 const godox_model_t *godox_saved(uint8_t slot_kind);
 uint8_t godox_slot_kind(const godox_model_t *model);
 uint16_t godox_report_id(const uint8_t addr[6], const uint8_t *data, size_t len);
+uint16_t godox_report_node(const uint8_t addr[6], const uint8_t *data, size_t len);
+bool godox_proxy_service(uint8_t type, const uint8_t *data, size_t len);
+bool godox_proxy_fresh(uint32_t now, uint32_t proxy_seen, uint32_t report_seen);
 int godox_gm_limit(const amaran_profile_t *profile);
 void godox_power(bool on, uint8_t frame[GODOX_FRAME_SIZE]);
 void godox_cct(const amaran_profile_t *profile, uint8_t percent, uint16_t kelvin,

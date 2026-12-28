@@ -1,5 +1,6 @@
 #include "amaran_mesh.h"
 #include "godox.h"
+#include "ui_text.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -103,6 +104,9 @@ typedef struct {
     bool    complete;
     bool    sidus_report;
     uint16_t radio;
+    uint16_t reported_addr;
+    uint32_t proxy_seen;
+    uint32_t report_seen;
     int8_t  rssi;
     uint32_t seen;
     uint8_t addr[6];
@@ -140,7 +144,10 @@ static struct {
     int      bind_idx;
     int      sub_idx;
     int      retries;
+    bool restore_reply;
 } s_pair;
+// Guard the short interval between cancellation and release of a probe node.
+static bool s_restore_running;
 
 // BLE Mesh stack composition (Provisioner + Config Server + Config Client + Telink Vendor Model)
 static uint8_t s_dev_uuid[16] = { 0xA4, 0xC1, 0x38, 0xE5, 0x32, 0x53 };
@@ -497,12 +504,22 @@ static void snoop_net_pdu(const uint8_t *raw, size_t raw_len, int8_t rssi) {
     }
 
     const godox_model_t *gd = godox_node(src);
-    if (gd) {
-        if (dst != s_cfg.node_addr || dec_buf.len != 3 + GODOX_FRAME_SIZE ||
-            dec_buf.data[0] != GODOX_RESPONSE || dec_buf.data[1] != (GODOX_COMPANY_ID & 0xff) ||
-            dec_buf.data[2] != (GODOX_COMPANY_ID >> 8)) return;
+    if (dst == s_cfg.node_addr && dec_buf.len == 3 + GODOX_FRAME_SIZE &&
+        dec_buf.data[0] == GODOX_RESPONSE && dec_buf.data[1] == (GODOX_COMPANY_ID & 0xff) &&
+        dec_buf.data[2] == (GODOX_COMPANY_ID >> 8)) {
         const uint8_t *frame = dec_buf.data + 3;
         amaran_status_t report;
+        if (!gd) {
+            // Removed slots are outside the normal RX path. Only accept the
+            // requested CCT report, validated against the retired model.
+            lock_state();
+            if (s_restore_running && s_pair.state == AMARAN_PAIR_RESTORING &&
+                s_pair.assigned_addr == src && frame[0] == 0xa0 &&
+                godox_decode(&s_pair.godox->profile, frame, GODOX_FRAME_SIZE, &report))
+                s_pair.restore_reply = true;
+            unlock_state();
+            return;
+        }
         ESP_LOGI(TAG, "[GODOX RX] src=0x%04X %02x %02x %02x %02x %02x %02x %02x %02x", src,
                  frame[0], frame[1], frame[2], frame[3], frame[4], frame[5], frame[6], frame[7]);
         int slot = godox_slot(src);
@@ -516,7 +533,7 @@ static void snoop_net_pdu(const uint8_t *raw, size_t raw_len, int8_t rssi) {
         s_status_cb(src, rssi, &report);
         return;
     }
-    if (dec_buf.len < 11 || dec_buf.data[0] != AMARAN_TELINK_OPCODE) return;
+    if (gd || dec_buf.len < 11 || dec_buf.data[0] != AMARAN_TELINK_OPCODE) return;
 
     amaran_status_t st;
     if (amaran_telink_decode_status(&dec_buf.data[1], &st)) {
@@ -586,8 +603,9 @@ static void apply_scan_info(amaran_scan_dev_t *dev, const ble_name_entry_t *entr
     if (entry->radio) dev->radio = entry->radio;
 }
 
-// A NULL name denotes a validated manufacturer report, independent of the name.
-static void cache_ble_info(const uint8_t addr[6], const char *name, bool complete, int8_t rssi, uint16_t radio) {
+// Names, manufacturer data and proxy services can arrive in separate reports.
+static void cache_ble_info(const uint8_t addr[6], const char *name, bool complete, int8_t rssi,
+                           uint16_t radio, uint16_t node, bool proxy) {
     if (name && !name[0]) return;
     lock_state();
     ble_name_entry_t *entry = NULL;
@@ -605,8 +623,12 @@ static void cache_ble_info(const uint8_t addr[6], const char *name, bool complet
     }
     entry->seen = now_ms();
     entry->rssi = rssi;
-    if (radio) {
+    if (proxy) {
+        entry->proxy_seen = entry->seen;
+    } else if (radio) {
         entry->radio = radio;
+        entry->reported_addr = node;
+        entry->report_seen = entry->seen;
     } else if (!name) {
         entry->sidus_report = true;
     } else if (complete || !entry->complete) {
@@ -678,12 +700,15 @@ static void ble_scan_cb(esp_ble_mesh_ble_cb_event_t event,
             if (nlen >= sizeof(name)) nlen = sizeof(name) - 1;
             memcpy(name, &rpt->data[pos + 2], nlen);
             name[nlen] = '\0';
-            cache_ble_info(rpt->addr, name, ad_type == 0x09, rpt->rssi, 0);
+            cache_ble_info(rpt->addr, name, ad_type == 0x09, rpt->rssi, 0, 0, false);
         } else if (ad_type == 0xff) {
             const uint8_t *data = rpt->data + pos + 2;
             uint16_t radio = godox_report_id(rpt->addr, data, field_len - 1);
             if (radio || fixture_sidus_report(rpt->addr, data, field_len - 1))
-                cache_ble_info(rpt->addr, NULL, false, rpt->rssi, radio);
+                cache_ble_info(rpt->addr, NULL, false, rpt->rssi, radio,
+                               godox_report_node(rpt->addr, data, field_len - 1), false);
+        } else if (godox_proxy_service(ad_type, rpt->data + pos + 2, field_len - 1)) {
+            cache_ble_info(rpt->addr, NULL, false, rpt->rssi, 0, 0, true);
         }
         pos += 1 + field_len;
     }
@@ -793,7 +818,7 @@ static void post_prov_timer_cb(void *arg) {
 static void pair_watchdog_cb(void *arg) {
     (void)arg;
     lock_state();
-    bool active = amaran_pair_is_active(s_pair.state);
+    bool active = amaran_pair_is_active(s_pair.state) && s_pair.state != AMARAN_PAIR_RESTORING;
     unlock_state();
     if (active) {
         ESP_LOGW(TAG, "Pairing watchdog timeout");
@@ -1335,6 +1360,8 @@ static void refresh_timer_cb(void *arg) {
     if (s_poll_task) xTaskNotifyGive(s_poll_task);
 }
 
+static void restore_godox_task(void);
+
 static void mesh_poll_task(void *arg) {
     (void)arg;
     // Give already-paired, unnamed lights a chance to advertise a complete name.
@@ -1354,9 +1381,11 @@ static void mesh_poll_task(void *arg) {
     unlock_state();
     for (;;) {
         lock_state();
-        bool pairing_active = amaran_pair_is_active(s_pair.state);
+        amaran_pair_state_t state = s_pair.state;
         unlock_state();
-        if (s_provisioned && !pairing_active) {
+        if (state == AMARAN_PAIR_RESTORING) {
+            restore_godox_task();
+        } else if (s_provisioned && !amaran_pair_is_active(state)) {
             amaran_mesh_poll_all();
         }
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(POLL_INTERVAL_MS));
@@ -1430,7 +1459,7 @@ esp_err_t amaran_mesh_init(amaran_status_cb_t status_cb) {
     };
     esp_timer_create(&pp_args, &s_post_prov_timer);
 
-    if (xTaskCreatePinnedToCore(mesh_poll_task, "amaran_poll", 3072, NULL, 3, &s_poll_task, 0) != pdPASS) {
+    if (xTaskCreatePinnedToCore(mesh_poll_task, "amaran_poll", 4096, NULL, 3, &s_poll_task, 0) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -1519,6 +1548,7 @@ bool amaran_mesh_confirm_color(uint8_t slot, uint16_t addr) {
 
 esp_err_t amaran_mesh_unpair_slot(uint8_t slot) {
     if (slot >= AMARAN_SLOT_COUNT) return ESP_ERR_INVALID_ARG;
+    // Keep slot_mac and slot_kind as identity hints only, not a live pairing.
     uint16_t old_addr = s_cfg.slot_addr[slot];
     s_models[slot] = (model_override_t){0};
     s_cfg.slot_paired[slot] = false;
@@ -1558,6 +1588,10 @@ esp_err_t amaran_mesh_scan_start(void) {
     if (!s_bt_ready) return ESP_ERR_INVALID_STATE;
 
     lock_state();
+    if (s_pair.state == AMARAN_PAIR_RESTORING) {
+        unlock_state();
+        return ESP_ERR_INVALID_STATE;
+    }
     memset(s_scan_list, 0, sizeof(s_scan_list));
     memset(s_name_cache, 0, sizeof(s_name_cache));
     bool already_scanning = s_request_names && (s_name_probe || s_scanning);
@@ -1579,6 +1613,7 @@ esp_err_t amaran_mesh_scan_start(void) {
 esp_err_t amaran_mesh_scan_stop(void) {
     lock_state();
     s_scanning = false;
+    if (s_pair.state == AMARAN_PAIR_RESTORING) s_pair.state = AMARAN_PAIR_IDLE;
     unlock_state();
     if (s_bt_ready) {
         stop_name_scan();
@@ -1640,6 +1675,57 @@ esp_err_t mesh_choose_godox(const uint8_t addr[6], uint8_t radio) {
     return err;
 }
 
+// A real reset broadcasts a provisioning bearer. A proxy still belongs to
+// a network. Only retry the exact MAC/model previously removed on this board.
+static int restore_slot_locked(const uint8_t mac[6], uint16_t addr, uint32_t now) {
+    if (!s_scanning || addr < 2 || addr >= 0x8000 || addr == s_cfg.node_addr) return -1;
+    for (int i = 0; i < AMARAN_SCAN_MAX_DEVS; ++i) {
+        const amaran_scan_dev_t *d = &s_scan_list[i];
+        if (d->used && !memcmp(d->addr, mac, 6) && now - d->last_seen_ms <= 20000) return -1;
+    }
+    int slot = -1;
+    for (int i = 0; i < AMARAN_SLOT_COUNT; ++i) {
+        bool same = !memcmp(s_cfg.slot_mac[i], mac, 6);
+        if (s_cfg.slot_paired[i]) {
+            if (same || s_cfg.slot_addr[i] == addr) return -1;
+        } else if (same && godox_saved(s_cfg.slot_kind[i])) slot = i;
+    }
+    if (slot < 0) return -1;
+    bool found = false;
+    for (int i = 0; i < NAME_CACHE_MAX; ++i) {
+        const ble_name_entry_t *e = &s_name_cache[i];
+        if (!e->used || e->reported_addr != addr ||
+            !godox_proxy_fresh(now, e->proxy_seen, e->report_seen)) continue;
+        if (memcmp(e->addr, mac, 6) || e->sidus_report) return -1;
+        fixture_identity_t id = fixture_identify_report(e->name, e->radio, NULL, AMARAN_UNKNOWN);
+        if (!id.godox || id.godox != godox_saved(s_cfg.slot_kind[slot])) return -1;
+        found = true;
+    }
+    return found ? slot : -1;
+}
+
+esp_err_t mesh_restore_godox(const uint8_t mac[6], uint16_t addr) {
+    if (!mac || !amaran_mesh_is_ready() || !s_poll_task) return ESP_ERR_INVALID_STATE;
+    lock_state();
+    int slot = restore_slot_locked(mac, addr, now_ms());
+    if (slot < 0 || s_restore_running || amaran_pair_is_active(s_pair.state)) {
+        unlock_state();
+        return ESP_ERR_INVALID_STATE;
+    }
+    memset(&s_pair, 0, sizeof(s_pair));
+    s_pair.state = AMARAN_PAIR_RESTORING;
+    s_pair.target_slot = slot;
+    s_pair.assigned_addr = addr;
+    s_pair.godox = godox_saved(s_cfg.slot_kind[slot]);
+    s_pair.detected_kind = s_pair.godox->profile.kind;
+    memcpy(s_pair.addr, mac, 6);
+    snprintf(s_pair.device_label, sizeof(s_pair.device_label), "Godox %s", s_pair.godox->profile.name);
+    snprintf(s_pair.status_msg, sizeof(s_pair.status_msg), "%s", UI_SCAN_RESTORING);
+    unlock_state();
+    xTaskNotifyGive(s_poll_task);
+    return ESP_OK;
+}
+
 int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count) {
     if (!out || max_count <= 0) return 0;
     int count = 0;
@@ -1655,8 +1741,8 @@ int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count) {
         out[count] = s_scan_list[i];
         identify_scan_locked(&out[count++]);
     }
-    // Also include recognized lights already on a network. They have no
-    // provisioning bearer and never become candidates for pairing.
+    // A provisioned proxy has no provisioning bearer. It can only be
+    // restored to a matching retired slot after a separate read-only probe.
     for (int i = 0; i < NAME_CACHE_MAX && count < max_count; ++i) {
         const ble_name_entry_t *e = &s_name_cache[i];
         if (!e->used || now - e->seen > 20000) continue;
@@ -1669,6 +1755,10 @@ int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count) {
         memcpy(d->addr, e->addr, 6);
         apply_scan_info(d, e);
         identify_scan_locked(d);
+        if (godox_proxy_fresh(now, e->proxy_seen, e->report_seen))
+            d->proxy_addr = e->reported_addr;
+        d->can_restore = d->identity.godox && !d->paired &&
+                         restore_slot_locked(d->addr, d->proxy_addr, now) >= 0;
         if (d->identity.brand != BRAND_UNKNOWN) ++count;
     }
     unlock_state();
@@ -1708,7 +1798,7 @@ static int select_pair_slot(const amaran_scan_dev_t *dev) {
 
 static esp_err_t start_pairing_device(int slot, amaran_scan_dev_t *dev) {
     lock_state();
-    if (amaran_pair_is_active(s_pair.state)) {
+    if (s_restore_running || amaran_pair_is_active(s_pair.state)) {
         unlock_state();
         return ESP_ERR_INVALID_STATE;
     }
@@ -1875,6 +1965,69 @@ static esp_err_t send_godox(uint16_t dst, uint8_t frame[GODOX_FRAME_SIZE]) {
     ESP_LOGI(TAG, "[GODOX TX] dst=0x%04X cmd=%02x arg=%u value=%u %s",
              dst, frame[0], frame[1], frame[2], esp_err_to_name(err));
     return err;
+}
+
+// Runs on the poll task, never blocks LVGL or writes flash from the radio callback.
+static void restore_godox_task(void) {
+    lock_state();
+    if (s_pair.state != AMARAN_PAIR_RESTORING) {
+        unlock_state();
+        return;
+    }
+    uint16_t addr = s_pair.assigned_addr;
+    uint8_t slot = s_pair.target_slot;
+    // The poll task may still have been in its startup delay at tap time.
+    if (restore_slot_locked(s_pair.addr, addr, now_ms()) != slot) {
+        s_pair.state = AMARAN_PAIR_FAILED;
+        snprintf(s_pair.status_msg, sizeof(s_pair.status_msg), "%s", UI_SCAN_CHANGED);
+        unlock_state();
+        return;
+    }
+    s_restore_running = true;
+    unlock_state();
+    bool temporary = !bt_mesh_provisioner_get_node_with_addr(addr);
+    ensure_slot_registered_in_pvnr(addr);
+    uint8_t frame[GODOX_FRAME_SIZE];
+    godox_query(false, frame);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        send_godox(addr, frame);
+        vTaskDelay(pdMS_TO_TICKS(650));
+        lock_state();
+        bool stop = s_pair.state != AMARAN_PAIR_RESTORING || s_pair.restore_reply;
+        unlock_state();
+        if (stop) break;
+    }
+
+    lock_state();
+    bool active = s_pair.state == AMARAN_PAIR_RESTORING &&
+                  s_pair.assigned_addr == addr && s_pair.target_slot == slot;
+    bool ok = active && s_pair.restore_reply && restore_slot_locked(s_pair.addr, addr, now_ms()) == slot;
+    const char *error = UI_SCAN_RETRY;
+    if (ok) {
+        s_cfg.slot_addr[slot] = addr;
+        s_cfg.slot_paired[slot] = true;
+        snprintf(s_cfg.slot_name[slot], sizeof(s_cfg.slot_name[slot]), "Godox %s", s_pair.godox->profile.name);
+        s_godox_hsi[slot] = s_godox_query_cct[slot] = false;
+        if (save_cfg_nvs() != ESP_OK) {
+            s_cfg.slot_addr[slot] = 0;
+            s_cfg.slot_paired[slot] = false;
+            s_cfg.slot_name[slot][0] = 0;
+            error = UI_SCAN_SAVE_ERROR;
+            ok = false;
+        }
+    }
+    if (active) {
+        s_pair.state = ok ? AMARAN_PAIR_DONE : AMARAN_PAIR_FAILED;
+        if (ok) snprintf(s_pair.status_msg, sizeof(s_pair.status_msg), UI_SCAN_RESTORED,
+                         s_pair.godox->profile.name, addr);
+        else snprintf(s_pair.status_msg, sizeof(s_pair.status_msg), "%s", error);
+    }
+    unlock_state();
+    if (ok) amaran_mesh_schedule_refresh();
+    else if (temporary) esp_ble_mesh_provisioner_delete_node_with_addr(addr);
+    lock_state();
+    s_restore_running = false;
+    unlock_state();
 }
 
 esp_err_t amaran_mesh_send_onoff(uint16_t dst, bool on) {

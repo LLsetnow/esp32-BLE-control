@@ -2718,6 +2718,7 @@ static uint32_t s_last_scan_sig = 0;
 static struct scan_action {
     uint8_t uuid[AMARAN_SCAN_UUID_LEN];
     uint8_t addr[6];
+    uint16_t proxy_addr;
     lv_obj_t *picker;
     lv_obj_t *meta;
 } s_scan_actions[AMARAN_SCAN_MAX_DEVS];
@@ -2755,6 +2756,13 @@ static void on_scan_model_click(lv_event_t *e) {
     if (!selected || selected > godox_count) return;
     if (mesh_choose_godox(action->addr, godox_models[selected - 1].radio) != ESP_OK)
         ui_console_show_toast(UI_MODEL_ERROR);
+    lv_async_call(async_refresh_scan_modal, NULL);
+}
+
+static void on_scan_restore_click(lv_event_t *e) {
+    const struct scan_action *action = lv_event_get_user_data(e);
+    if (mesh_restore_godox(action->addr, action->proxy_addr) != ESP_OK)
+        ui_console_show_toast(UI_SCAN_CHANGED);
     lv_async_call(async_refresh_scan_modal, NULL);
 }
 
@@ -2809,6 +2817,7 @@ static void refresh_scan_modal_ui(bool force_list) {
         for (const char *p = list[i].name; *p; ++p)
             sig = (sig ^ (uint8_t)*p) * 16777619u;
         sig = (sig ^ list[i].radio) * 16777619u;
+        sig = (sig ^ list[i].proxy_addr ^ (list[i].can_restore << 16)) * 16777619u;
         sig ^= (list[i].identity.brand << 8) | (list[i].identity.manual << 5) |
                (list[i].paired << 4) | list[i].bearer;
         if (list[i].identity.profile)
@@ -2867,7 +2876,7 @@ static void refresh_scan_modal_ui(bool force_list) {
         lv_obj_set_style_text_color(t1, COL_AMBER, 0);
 
         lv_obj_t *t2 = lv_label_create(box);
-        lv_label_set_text(t2, "自动识别灯具类型、写入密钥并绑定控制模型");
+        lv_label_set_text(t2, ps.state == AMARAN_PAIR_RESTORING ? UI_SCAN_VERIFY : UI_SCAN_BIND);
         lv_obj_set_style_text_font(t2, &ui_font_12, 0);
         lv_obj_set_style_text_color(t2, COL_TEXT_MUTED, 0);
         return;
@@ -2967,25 +2976,32 @@ static void refresh_scan_modal_ui(bool force_list) {
             lv_obj_set_width(ln, can_pair ? 320 : 430);
             if (!can_pair) { lv_obj_delete(pb); continue; }
         }
+        bool enabled = can_pair || d->can_restore;
         const char *action = d->paired ? UI_SCAN_PAIRED :
+                             d->proxy_addr && id->godox ? UI_SCAN_RESET :
                              id->brand == BRAND_GODOX ? UI_SCAN_KNOWN : UI_SCAN_WAIT;
         lv_obj_set_size(pb, 112, 34);
         lv_obj_align(pb, LV_ALIGN_RIGHT_MID, 0, 0);
         lv_obj_set_style_radius(pb, 8, 0);
-        lv_obj_set_style_bg_color(pb, can_pair ? COL_AMBER : COL_BG_ELEVATED, 0);
+        lv_obj_set_style_bg_color(pb, enabled ? COL_AMBER : COL_BG_ELEVATED, 0);
         lv_obj_set_style_bg_opa(pb, LV_OPA_COVER, 0);
-        lv_obj_set_clickable(pb, can_pair);
+        lv_obj_set_clickable(pb, enabled);
         struct scan_action *data = &s_scan_actions[i];
         if (can_pair) {
             action = UI_SCAN_PAIR;
             memcpy(data->uuid, d->uuid, sizeof(d->uuid));
             lv_obj_add_event_cb(pb, on_scan_pair_btn_click, LV_EVENT_CLICKED, data->uuid);
+        } else if (d->can_restore) {
+            action = UI_SCAN_RESTORE;
+            memcpy(data->addr, d->addr, sizeof(data->addr));
+            data->proxy_addr = d->proxy_addr;
+            lv_obj_add_event_cb(pb, on_scan_restore_click, LV_EVENT_CLICKED, data);
         }
 
         lv_obj_t *pbl = lv_label_create(pb);
         lv_label_set_text(pbl, action);
         lv_obj_set_style_text_font(pbl, &ui_font_14, 0);
-        lv_obj_set_style_text_color(pbl, can_pair ? COL_BG_SCREEN : COL_TEXT_MUTED, 0);
+        lv_obj_set_style_text_color(pbl, enabled ? COL_BG_SCREEN : COL_TEXT_MUTED, 0);
         lv_obj_center(pbl);
     }
 }

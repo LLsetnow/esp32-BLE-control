@@ -237,7 +237,7 @@ static void handle_mesh_cmd(const char *arg) {
         for (int i = 0; i < n; i++) {
             static const char *brands[] = {"unknown", "amaran", "sidus", "godox", "conflict"};
             const fixture_identity_t *id = &list[i].identity;
-            debug_reply("SCAN_DEV %d %02X:%02X:%02X:%02X:%02X:%02X rssi=%d bearer=%s name=%s brand=%s model=%s manual=%d radio=%04X pairable=%d\n",
+            debug_reply("SCAN_DEV %d %02X:%02X:%02X:%02X:%02X:%02X rssi=%d bearer=%s name=%s brand=%s model=%s manual=%d radio=%04X pairable=%d proxy=%04X restore=%d\n",
                         i,
                         list[i].addr[0], list[i].addr[1], list[i].addr[2],
                         list[i].addr[3], list[i].addr[4], list[i].addr[5],
@@ -245,7 +245,7 @@ static void handle_mesh_cmd(const char *arg) {
                         list[i].bearer == 1 ? "PB-ADV" : list[i].bearer == 2 ? "PB-GATT" : "-",
                         list[i].name[0] ? list[i].name : "-", brands[id->brand],
                         id->profile && id->profile->name[0] ? id->profile->name : "-", id->manual, list[i].radio,
-                        fixture_can_pair(*id, list[i].bearer, list[i].uuid));
+                        fixture_can_pair(*id, list[i].bearer, list[i].uuid), list[i].proxy_addr, list[i].can_restore);
         }
         return;
     }

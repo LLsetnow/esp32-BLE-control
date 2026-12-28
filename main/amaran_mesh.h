@@ -47,6 +47,8 @@ typedef struct {
     bool sidus_report;
     uint16_t radio;
     uint8_t manual_radio;
+    uint16_t proxy_addr;
+    bool can_restore;
     fixture_identity_t identity;
     bool paired;
     uint8_t  bearer;        // 0=discovery only, 1=PB-ADV, 2=PB-GATT
@@ -64,10 +66,12 @@ typedef enum {
     AMARAN_PAIR_SUB_GROUP,
     AMARAN_PAIR_DONE,
     AMARAN_PAIR_FAILED,
+    AMARAN_PAIR_RESTORING,
 } amaran_pair_state_t;
 
 static inline bool amaran_pair_is_active(amaran_pair_state_t state) {
-    return state >= AMARAN_PAIR_PROVISIONING && state <= AMARAN_PAIR_SUB_GROUP;
+    return (state >= AMARAN_PAIR_PROVISIONING && state <= AMARAN_PAIR_SUB_GROUP) ||
+           state == AMARAN_PAIR_RESTORING;
 }
 
 typedef struct {
@@ -103,6 +107,7 @@ esp_err_t amaran_mesh_clear_keys(void);
 esp_err_t amaran_mesh_scan_start(void);
 esp_err_t amaran_mesh_scan_stop(void);
 bool amaran_mesh_is_scanning(void);
+esp_err_t mesh_restore_godox(const uint8_t mac[6], uint16_t addr);
 esp_err_t mesh_choose_godox(const uint8_t addr[6], uint8_t radio);
 int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count);
 esp_err_t amaran_mesh_pair_auto_by_uuid(const uint8_t uuid[AMARAN_SCAN_UUID_LEN]);
