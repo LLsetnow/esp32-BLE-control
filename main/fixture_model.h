@@ -22,6 +22,7 @@ typedef enum {
     PROTO_AMARAN_MESH = 0,
     PROTO_BLE_GATT,
     PROTO_GODOX_24G,
+    PROTO_GODOX_MESH,
 } fixture_proto_t;
 
 typedef enum {
@@ -77,6 +78,7 @@ typedef struct {
     fixture_type_t type;
     fixture_proto_t proto;
     amaran_model_t model;
+    uint8_t godox_kind;
 
     bool on;
     light_mode_t mode;
@@ -103,11 +105,17 @@ typedef struct {
     int64_t last_seen_ms;
 } fixture_t;
 
+static inline bool fixture_uses_mesh(const fixture_t *f) {
+    return f->proto == PROTO_AMARAN_MESH || f->proto == PROTO_GODOX_MESH;
+}
+
+const amaran_profile_t *fixture_profile(const fixture_t *f);
+
 #define MESH_OFFLINE_MS 45000
 
 static inline bool fixture_is_online_at(const fixture_t *f, int64_t now_ms) {
     return f->paired && f->connected &&
-           (f->proto != PROTO_AMARAN_MESH ||
+           (!fixture_uses_mesh(f) ||
             (f->last_seen_ms > 0 && now_ms - f->last_seen_ms < MESH_OFFLINE_MS));
 }
 

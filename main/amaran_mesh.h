@@ -20,7 +20,7 @@ typedef struct {
     uint16_t node_addr;                     // ESP32 own unicast addr (default 0x0001)
     bool slot_paired[AMARAN_SLOT_COUNT];    // Whether slot has a real paired/configured device
     uint16_t slot_addr[AMARAN_SLOT_COUNT];  // Unicast addrs (0 = unpaired)
-    uint8_t slot_kind[AMARAN_SLOT_COUNT];   // amaran_light_kind_t
+    uint8_t slot_kind[AMARAN_SLOT_COUNT];   // amaran_light_kind_t or godox_slot_kind()
     uint8_t slot_mac[AMARAN_SLOT_COUNT][6]; // Device MAC for dedup/re-pair
     char slot_name[AMARAN_SLOT_COUNT][32];  // Auto-detected or custom name
 } amaran_mesh_cfg_t;
@@ -45,6 +45,8 @@ typedef struct {
     uint8_t  addr_type;
     uint16_t oob_info;
     bool sidus_report;
+    uint16_t radio;
+    uint8_t manual_radio;
     fixture_identity_t identity;
     bool paired;
     uint8_t  bearer;        // 0=discovery only, 1=PB-ADV, 2=PB-GATT
@@ -72,7 +74,7 @@ typedef struct {
     amaran_pair_state_t state;
     uint8_t  target_slot;
     uint16_t assigned_addr;
-    uint8_t  detected_kind; // amaran_light_kind_t
+    uint8_t  detected_kind; // amaran_light_kind_t or godox_slot_kind()
     char     device_label[40];
     char     status_msg[80];
 } amaran_pair_status_t;
@@ -101,7 +103,7 @@ esp_err_t amaran_mesh_clear_keys(void);
 esp_err_t amaran_mesh_scan_start(void);
 esp_err_t amaran_mesh_scan_stop(void);
 bool amaran_mesh_is_scanning(void);
-esp_err_t amaran_mesh_confirm_ml100bi(const uint8_t addr[6], bool confirm);
+esp_err_t mesh_choose_godox(const uint8_t addr[6], uint8_t radio);
 int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count);
 esp_err_t amaran_mesh_pair_auto_by_uuid(const uint8_t uuid[AMARAN_SCAN_UUID_LEN]);
 esp_err_t amaran_mesh_pair_auto(int scan_idx);

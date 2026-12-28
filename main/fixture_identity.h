@@ -2,7 +2,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#include "amaran_profile.h"
+#include "godox.h"
 
 typedef enum {
     BRAND_UNKNOWN,
@@ -15,10 +15,14 @@ typedef enum {
 typedef struct {
     fixture_brand_t brand;
     const amaran_profile_t *profile;  // shared CCT and color capabilities
+    const godox_model_t *godox;
     bool manual;
     bool can_confirm;
 } fixture_identity_t;
 
 fixture_identity_t fixture_identify(const char *name, bool confirmed_ml100bi, amaran_model_t paired);
+fixture_identity_t fixture_identify_report(const char *name, uint16_t radio,
+                                           const godox_model_t *saved, amaran_model_t paired);
+bool fixture_can_pair(fixture_identity_t id, uint8_t bearer, const uint8_t uuid[16]);
 bool fixture_can_pair_sidus(fixture_identity_t id, uint8_t bearer, const uint8_t uuid[16]);
 bool fixture_sidus_report(const uint8_t addr[6], const uint8_t *data, size_t len);

@@ -830,7 +830,7 @@ static void on_fixture_pwr_click(lv_event_t *e) {
     if (fid >= FIXTURE_COUNT) return;
     fixture_t *f = &g_console.fixtures[fid];
     f->on = !f->on;
-    ble_mock_emit_fixture(f, f->on ? "开启电源" : "关闭电源", -1);
+    ble_emit_power(f);
     render_control_page();
 }
 
@@ -933,7 +933,7 @@ static void on_wheel_touch(lv_event_t *e) {
 
 static void on_slider_cct_touch(lv_event_t *e) {
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
-    const amaran_profile_t *profile = amaran_profile(f->model);
+    const amaran_profile_t *profile = fixture_profile(f);
     int span = profile->max_k - profile->min_k;
     int val = slider_value(e, f->cct, profile->min_k, profile->max_k, CCT_STEP_K, CCT_STEP_K, false);
     if (val == f->cct) return;
@@ -953,7 +953,7 @@ static void on_slider_cct_touch(lv_event_t *e) {
 }
 
 static void format_gm(const fixture_t *f, char *buf, size_t size) {
-    int step = f->gm / 10;
+    int step = f->proto == PROTO_GODOX_MESH ? f->gm : f->gm / 10;
     const char *side = step > 0 ? "G" : "M";
     if (!step) snprintf(buf, size, UI_GM_NEUTRAL);
     else if (fixture_gm_scale(f) == GM_TENTHS) {
@@ -963,11 +963,14 @@ static void format_gm(const fixture_t *f, char *buf, size_t size) {
 
 static void on_slider_gm_touch(lv_event_t *e) {
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
-    int val = slider_value(e, f->gm, -100, 100, 10, 10, false);
+    int step = f->proto == PROTO_GODOX_MESH ? 1 : 10;
+    int limit = step == 1 ? godox_gm_limit(fixture_profile(f)) : 100;
+    if (!limit) return;
+    int val = slider_value(e, f->gm, -limit, limit, step, step, false);
     if (val == f->gm) return;
     f->gm = (int8_t)val;
 
-    position_thumb_x(e, s_thumb_gm, GRAD_W, (float)(val + 100) / 200.0f);
+    position_thumb_x(e, s_thumb_gm, GRAD_W, (float)(val + limit) / (2 * limit));
     char txt[24];
     format_gm(f, txt, sizeof(txt));
     if (s_val_gm) lv_label_set_text(s_val_gm, txt);
@@ -1733,6 +1736,7 @@ static void populate_control_panel(lv_obj_t *panel) {
     static const char *mnames[4] = {"CCT", "HSI", "色轮", "FX"};
     for (int i = 0; i < 4; i++) {
         light_mode_t m = morder[i];
+        if (sel->proto == PROTO_GODOX_MESH && m == LIGHT_MODE_FX) continue;
         if (!supports_color && (m == LIGHT_MODE_HSI || m == LIGHT_MODE_WHEEL)) continue;
         bool act = (sel->mode == m);
         lv_obj_t *btn = lv_obj_create(mg);
@@ -1789,7 +1793,7 @@ static void populate_control_panel(lv_obj_t *panel) {
         // 2. CCT gradient slider
         char cct_buf[16];
         snprintf(cct_buf, sizeof(cct_buf), "%uK", sel->cct);
-        const amaran_profile_t *profile = amaran_profile(sel->model);
+        const amaran_profile_t *profile = fixture_profile(sel);
         update_cct_gradient(profile);
         char range[48];
         snprintf(range, sizeof(range), UI_CCT_RANGE, profile->min_k, profile->max_k);
@@ -1818,7 +1822,8 @@ static void populate_control_panel(lv_obj_t *panel) {
                 lv_obj_set_pos(img, 0, 0);
                 lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
             }
-            s_thumb_gm = create_thumb_line(tr_gm, 44, (float)(sel->gm + 100) / 200.0f);
+            int limit = sel->proto == PROTO_GODOX_MESH ? godox_gm_limit(profile) : 100;
+            s_thumb_gm = create_thumb_line(tr_gm, 44, (float)(sel->gm + limit) / (2 * limit));
         }
     } else if (sel->mode == LIGHT_MODE_HSI) {
         // 1. Hue Rainbow
@@ -2147,7 +2152,7 @@ static void on_mixer_pwr_click(lv_event_t *e) {
     fixture_t *f = mixer_event_fixture(e);
     if (!f) return;
     f->on = !f->on;
-    ble_mock_emit_fixture(f, f->on ? "推子台开启" : "推子台静音", -1);
+    ble_emit_power(f);
     render_mixer_page();
 }
 
@@ -2675,7 +2680,7 @@ static void reconnect_done_cb(lv_timer_t *t) {
     if (console_model_get_paired_count() == 0) {
         ui_console_show_toast("当前暂无蓝牙节点，请先扫描添加");
     } else if (amaran_mesh_is_ready()) {
-        ui_console_show_toast("已发送 Sidus Mesh 状态轮询");
+        ui_console_show_toast(UI_MESH_POLLED);
     } else {
         ui_console_show_toast("BLE Mesh 正在初始化");
     }
@@ -2713,7 +2718,7 @@ static uint32_t s_last_scan_sig = 0;
 static struct scan_action {
     uint8_t uuid[AMARAN_SCAN_UUID_LEN];
     uint8_t addr[6];
-    bool clear_model;
+    lv_obj_t *picker;
     lv_obj_t *meta;
 } s_scan_actions[AMARAN_SCAN_MAX_DEVS];
 
@@ -2746,7 +2751,9 @@ static void on_scan_rescan_click(lv_event_t *e) {
 
 static void on_scan_model_click(lv_event_t *e) {
     const struct scan_action *action = lv_event_get_user_data(e);
-    if (amaran_mesh_confirm_ml100bi(action->addr, !action->clear_model) != ESP_OK)
+    uint32_t selected = lv_dropdown_get_selected(lv_event_get_target(e));
+    if (!selected || selected > godox_count) return;
+    if (mesh_choose_godox(action->addr, godox_models[selected - 1].radio) != ESP_OK)
         ui_console_show_toast(UI_MODEL_ERROR);
     lv_async_call(async_refresh_scan_modal, NULL);
 }
@@ -2801,6 +2808,7 @@ static void refresh_scan_modal_ui(bool force_list) {
             sig = (sig ^ list[i].addr[j]) * 16777619u;
         for (const char *p = list[i].name; *p; ++p)
             sig = (sig ^ (uint8_t)*p) * 16777619u;
+        sig = (sig ^ list[i].radio) * 16777619u;
         sig ^= (list[i].identity.brand << 8) | (list[i].identity.manual << 5) |
                (list[i].paired << 4) | list[i].bearer;
         if (list[i].identity.profile)
@@ -2836,6 +2844,13 @@ static void refresh_scan_modal_ui(bool force_list) {
     }
     s_last_scan_sig = sig;
 
+    for (int i = 0; i < AMARAN_SCAN_MAX_DEVS; ++i) {
+        if (!force_list && s_scan_actions[i].picker && lv_dropdown_is_open(s_scan_actions[i].picker)) {
+            s_last_scan_sig = 0;
+            return;
+        }
+    }
+    memset(s_scan_actions, 0, sizeof(s_scan_actions));
     lv_obj_clean(s_scan_list_box);
 
     if (pairing_busy) {
@@ -2899,7 +2914,8 @@ static void refresh_scan_modal_ui(bool force_list) {
         const char *model = id->profile && id->profile->name[0] ? id->profile->name : d->name;
         char title[104];
         if (id->brand == BRAND_GODOX && id->profile) {
-            snprintf(title, sizeof(title), UI_SCAN_BICOLOR, brand, model,
+            const char *format = id->profile->kind == AMARAN_KIND_RGB_CCT ? UI_SCAN_RGB : UI_SCAN_BICOLOR;
+            snprintf(title, sizeof(title), format, brand, model,
                      id->profile->min_k, id->profile->max_k);
         } else if (model[0] && !(id->brand == BRAND_SIDUS && !strcmp(model, "Sidus"))) {
             snprintf(title, sizeof(title), UI_SCAN_MODEL, brand, model);
@@ -2923,8 +2939,34 @@ static void refresh_scan_modal_ui(bool force_list) {
 
         lv_obj_t *pb = lv_obj_create(row);
         style_clean_box(pb);
-        bool can_pair = fixture_can_pair_sidus(*id, d->bearer, d->uuid);
-        bool can_set = id->can_confirm || id->manual;
+        bool can_pair = fixture_can_pair(*id, d->bearer, d->uuid);
+        bool can_set = d->bearer && !d->paired && id->can_confirm;
+        if (can_set) {
+            struct scan_action *data = &s_scan_actions[i];
+            memcpy(data->addr, d->addr, sizeof(d->addr));
+            lv_obj_t *picker = data->picker = lv_dropdown_create(row);
+            lv_dropdown_set_options(picker, UI_MODEL_CHOOSE);
+            for (size_t j = 0; j < godox_count; ++j) {
+                char option[42];
+                snprintf(option, sizeof(option), "%s (%04X)", godox_models[j].profile.name, godox_models[j].radio);
+                lv_dropdown_add_option(picker, option, LV_DROPDOWN_POS_LAST);
+            }
+            lv_obj_set_size(picker, 150, 34);
+            lv_obj_align(picker, LV_ALIGN_RIGHT_MID, can_pair ? -117 : 0, 0);
+            lv_obj_set_style_text_font(picker, &ui_font_14, 0);
+            lv_obj_set_style_text_font(picker, &lv_font_montserrat_14, LV_PART_INDICATOR);
+            lv_obj_set_style_bg_color(picker, COL_BG_ELEVATED, 0);
+            lv_obj_set_style_text_color(picker, COL_AMBER, 0);
+            lv_obj_t *options = lv_dropdown_get_list(picker);
+            lv_obj_set_style_max_height(options, 280, 0);
+            lv_obj_set_style_text_font(options, &ui_font_14, 0);
+            lv_obj_set_style_text_line_space(options, 20, 0);
+            lv_obj_set_style_bg_color(options, COL_BG_CARD, 0);
+            lv_obj_set_style_text_color(options, COL_TEXT_MAIN, 0);
+            lv_obj_add_event_cb(picker, on_scan_model_click, LV_EVENT_VALUE_CHANGED, data);
+            lv_obj_set_width(ln, can_pair ? 320 : 430);
+            if (!can_pair) { lv_obj_delete(pb); continue; }
+        }
         const char *action = d->paired ? UI_SCAN_PAIRED :
                              id->brand == BRAND_GODOX ? UI_SCAN_KNOWN : UI_SCAN_WAIT;
         lv_obj_set_size(pb, 112, 34);
@@ -2932,23 +2974,18 @@ static void refresh_scan_modal_ui(bool force_list) {
         lv_obj_set_style_radius(pb, 8, 0);
         lv_obj_set_style_bg_color(pb, can_pair ? COL_AMBER : COL_BG_ELEVATED, 0);
         lv_obj_set_style_bg_opa(pb, LV_OPA_COVER, 0);
-        lv_obj_set_clickable(pb, can_pair || can_set);
+        lv_obj_set_clickable(pb, can_pair);
         struct scan_action *data = &s_scan_actions[i];
         if (can_pair) {
             action = UI_SCAN_PAIR;
             memcpy(data->uuid, d->uuid, sizeof(d->uuid));
             lv_obj_add_event_cb(pb, on_scan_pair_btn_click, LV_EVENT_CLICKED, data->uuid);
-        } else if (can_set) {
-            action = id->manual ? UI_SCAN_CLEAR_ML : UI_SCAN_SET_ML;
-            data->clear_model = id->manual;
-            memcpy(data->addr, d->addr, sizeof(d->addr));
-            lv_obj_add_event_cb(pb, on_scan_model_click, LV_EVENT_CLICKED, data);
         }
 
         lv_obj_t *pbl = lv_label_create(pb);
         lv_label_set_text(pbl, action);
         lv_obj_set_style_text_font(pbl, &ui_font_14, 0);
-        lv_obj_set_style_text_color(pbl, can_pair ? COL_BG_SCREEN : can_set ? COL_AMBER : COL_TEXT_MUTED, 0);
+        lv_obj_set_style_text_color(pbl, can_pair ? COL_BG_SCREEN : COL_TEXT_MUTED, 0);
         lv_obj_center(pbl);
     }
 }
@@ -2968,6 +3005,7 @@ static void close_scan_modal(void) {
         lv_obj_delete(s_scan_modal);
         s_scan_modal = NULL;
     }
+    memset(s_scan_actions, 0, sizeof(s_scan_actions));
     s_scan_list_box = NULL;
     s_scan_status_lbl = NULL;
 }

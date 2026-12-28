@@ -15,6 +15,7 @@ extern "C" {
 
 typedef struct {
     bool valid;
+    bool presence_only;     // fresh response, no current mode values
     bool on;
     bool is_hs;
     uint16_t intensity;    // 0..1000
