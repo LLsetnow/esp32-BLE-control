@@ -107,6 +107,8 @@ esp_err_t amaran_mesh_clear_keys(void);
 esp_err_t amaran_mesh_scan_start(void);
 esp_err_t amaran_mesh_scan_stop(void);
 bool amaran_mesh_is_scanning(void);
+bool mesh_last_godox_power(uint8_t slot, bool *on);
+esp_err_t mesh_remember_godox_power(uint8_t slot, uint16_t addr, bool on);
 esp_err_t mesh_restore_godox(const uint8_t mac[6], uint16_t addr);
 esp_err_t mesh_choose_godox(const uint8_t addr[6], uint8_t radio);
 int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count);

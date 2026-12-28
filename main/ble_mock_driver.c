@@ -40,6 +40,13 @@ static int64_t now_ms(void) {
     return esp_timer_get_time() / 1000;
 }
 
+static void send_godox_power(const fixture_t *f, bool on) {
+    bool online = fixture_is_online_at(f, now_ms());
+    if (amaran_mesh_send_onoff(f->mesh_addr, on) != ESP_OK || !online) return;
+    if (mesh_remember_godox_power(f->id, f->mesh_addr, on) != ESP_OK)
+        ESP_LOGW(TAG, "Unable to save Godox power hint for slot %u", f->id);
+}
+
 static void send_godox_settings(const fixture_t *f) {
     uint8_t level = fixture_get_effective_intensity(f);
     if (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL)
@@ -71,14 +78,14 @@ static void send_mesh_fixture(const fixture_t *queued, const char *action, bool 
         if (!live || !fixture_is_online_at(current, now_ms())) return;
         if (!current->on && !power) s_godox_staged_addr[f->id] = f->mesh_addr;
         if (g_console.blackout || !current->on) {
-            if (power) amaran_mesh_send_onoff(f->mesh_addr, false);
+            if (power) send_godox_power(f, false);
             return;
         }
         s_godox_staged_addr[f->id] = 0;
         // Both controls share one frame. Use the latest values if a delayed
         // brightness event crosses a CCT edit (or a power transition).
         if (power) {
-            amaran_mesh_send_onoff(f->mesh_addr, true);
+            send_godox_power(f, true);
             vTaskDelay(pdMS_TO_TICKS(100));
         }
         if (current->on && !g_console.blackout && current->mesh_addr == f->mesh_addr &&
@@ -157,7 +164,7 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
                 for (int i = 0; i < FIXTURE_COUNT; ++i) {
                     const fixture_t *f = &g_console.fixtures[i];
                     if (f->paired && f->proto == PROTO_GODOX_MESH)
-                        amaran_mesh_send_onoff(f->mesh_addr, false);
+                        send_godox_power(f, false);
                 }
             } else {
                 for (int i = 0; i < FIXTURE_COUNT; i++) {

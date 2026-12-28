@@ -226,6 +226,65 @@ static void unlock_state(void) {
     if (s_lock) xSemaphoreGive(s_lock);
 }
 
+// Godox FE is unacknowledged. Save only a local hint, never replay it at boot.
+#define GODOX_POWER_KEY "gd_pwr1_%u"
+
+static void forget_godox_power(uint8_t slot) {
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
+    char key[16];
+    snprintf(key, sizeof(key), GODOX_POWER_KEY, slot);
+    esp_err_t err = nvs_erase_key(h, key);
+    if (err == ESP_OK) err = nvs_commit(h);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+        ESP_LOGW(TAG, "Clear power hint: %s", esp_err_to_name(err));
+    nvs_close(h);
+}
+
+bool mesh_last_godox_power(uint8_t slot, bool *on) {
+    if (!on || slot >= AMARAN_SLOT_COUNT || !s_cfg.slot_paired[slot]) return false;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return false;
+    char key[16];
+    snprintf(key, sizeof(key), GODOX_POWER_KEY, slot);
+    godox_power_record_t record;
+    size_t len = sizeof(record);
+    esp_err_t err = nvs_get_blob(h, key, &record, &len);
+    nvs_close(h);
+    if (err != ESP_OK || len != sizeof(record) ||
+        !godox_power_matches(&record, s_cfg.slot_mac[slot], s_cfg.slot_addr[slot],
+                             s_cfg.slot_kind[slot])) return false;
+    *on = record.state == 2;
+    return true;
+}
+
+esp_err_t mesh_remember_godox_power(uint8_t slot, uint16_t addr, bool on) {
+    if (slot >= AMARAN_SLOT_COUNT) return ESP_ERR_INVALID_ARG;
+    lock_state();
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (godox_slot(addr) == slot) {
+        bool last;
+        if (mesh_last_godox_power(slot, &last) && last == on) {
+            unlock_state();
+            return ESP_OK;
+        }
+        godox_power_record_t record = {.addr = addr, .kind = s_cfg.slot_kind[slot],
+                                       .state = on ? 2 : 1};
+        memcpy(record.mac, s_cfg.slot_mac[slot], sizeof(record.mac));
+        nvs_handle_t h;
+        err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
+        if (err == ESP_OK) {
+            char key[16];
+            snprintf(key, sizeof(key), GODOX_POWER_KEY, slot);
+            err = nvs_set_blob(h, key, &record, sizeof(record));
+            if (err == ESP_OK) err = nvs_commit(h);
+            nvs_close(h);
+        }
+    }
+    unlock_state();
+    return err;
+}
+
 static esp_err_t save_models(nvs_handle_t h) {
     return nvs_set_blob(h, NVS_KEY_MODELS, s_models, sizeof(s_models));
 }
@@ -855,6 +914,7 @@ static void finish_pairing_success(void) {
         } else {
             s_models[slot].addr = addr;
         }
+        forget_godox_power(slot);
         s_cfg.slot_paired[slot] = true;
         s_cfg.slot_addr[slot]   = addr;
         s_cfg.slot_kind[slot]   = s_pair.godox ? godox_slot_kind(s_pair.godox) : s_pair.detected_kind;
@@ -1552,6 +1612,7 @@ esp_err_t amaran_mesh_unpair_slot(uint8_t slot) {
     uint16_t old_addr = s_cfg.slot_addr[slot];
     s_models[slot] = (model_override_t){0};
     s_cfg.slot_paired[slot] = false;
+    forget_godox_power(slot);
     s_cfg.slot_addr[slot] = 0;
     s_cfg.slot_name[slot][0] = '\0';
     if (s_bt_ready && old_addr >= 0x0002) {
@@ -1565,6 +1626,7 @@ esp_err_t amaran_mesh_unpair_all(void) {
         uint16_t old_addr = s_cfg.slot_addr[i];
         s_models[i] = (model_override_t){0};
         s_cfg.slot_paired[i] = false;
+        forget_godox_power(i);
         s_cfg.slot_addr[i] = 0;
         s_cfg.slot_name[i][0] = '\0';
         if (s_bt_ready && old_addr >= 0x0002) {

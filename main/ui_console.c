@@ -829,6 +829,10 @@ static void on_fixture_pwr_click(lv_event_t *e) {
     uint8_t fid = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
     if (fid >= FIXTURE_COUNT) return;
     fixture_t *f = &g_console.fixtures[fid];
+    if (f->proto == PROTO_GODOX_MESH) {
+        if (!(console_model_fixture_list().online_mask & (1u << f->id))) return;
+        f->power_source = GD_POWER_LOCAL;
+    }
     f->on = !f->on;
     ble_emit_power(f);
     render_control_page();
@@ -1286,6 +1290,8 @@ static void on_model_change(lv_event_t *e) {
     ui_console_notify_remote_state();
 }
 
+static void style_fixture_picker(lv_obj_t *picker, bool highlight);
+
 static void create_model_picker(lv_obj_t *parent, const fixture_t *f) {
     lv_obj_t *picker = lv_dropdown_create(parent);
     s_model_picker = picker;
@@ -1303,6 +1309,11 @@ static void create_model_picker(lv_obj_t *parent, const fixture_t *f) {
     } else {
         lv_dropdown_set_text(picker, UI_MODEL_CHOOSE);
     }
+    lv_obj_add_event_cb(picker, on_model_change, LV_EVENT_VALUE_CHANGED, (void *)(uintptr_t)f->id);
+    style_fixture_picker(picker, !f->model);
+}
+
+static void style_fixture_picker(lv_obj_t *picker, bool highlight) {
     lv_obj_set_size(picker, 156, 34);
     lv_obj_set_style_pad_all(picker, 8, 0);
     lv_obj_set_style_radius(picker, 8, 0);
@@ -1310,7 +1321,7 @@ static void create_model_picker(lv_obj_t *parent, const fixture_t *f) {
     lv_obj_set_style_border_color(picker, COL_BORDER, 0);
     lv_obj_set_style_text_font(picker, &ui_font_12, 0);
     lv_obj_set_style_text_font(picker, &lv_font_montserrat_14, LV_PART_INDICATOR);
-    lv_obj_set_style_text_color(picker, f->model ? COL_TEXT_SUB : COL_AMBER, 0);
+    lv_obj_set_style_text_color(picker, highlight ? COL_AMBER : COL_TEXT_SUB, 0);
     lv_obj_t *list = lv_dropdown_get_list(picker);
     lv_obj_set_style_max_height(list, 380, 0);
     lv_obj_set_style_text_font(list, &ui_font_14, 0);
@@ -1320,7 +1331,31 @@ static void create_model_picker(lv_obj_t *parent, const fixture_t *f) {
     lv_obj_set_style_text_color(list, COL_TEXT_MAIN, 0);
     lv_obj_set_style_bg_color(list, COL_AMBER_DARK, LV_PART_SELECTED | LV_STATE_CHECKED);
     lv_obj_set_style_text_color(list, COL_AMBER, LV_PART_SELECTED | LV_STATE_CHECKED);
-    lv_obj_add_event_cb(picker, on_model_change, LV_EVENT_VALUE_CHANGED, (void *)(uintptr_t)f->id);
+}
+
+// Confirm a physical change without transmitting a power or mode command.
+static void on_power_confirm(lv_event_t *e) {
+    uint32_t selected = lv_dropdown_get_selected(lv_event_get_target(e));
+    if (selected != 1 && selected != 2) return;
+    fixture_t *f = lv_event_get_user_data(e);
+    if (f->proto != PROTO_GODOX_MESH || g_console.blackout ||
+        !(console_model_fixture_list().online_mask & (1u << f->id))) return;
+    bool on = selected == 1;
+    if (mesh_remember_godox_power(f->id, f->mesh_addr, on) == ESP_OK) {
+        f->on = on;
+        f->power_source = GD_POWER_LOCAL;
+        ui_console_show_toast(UI_POWER_SAVED);
+    } else {
+        ui_console_show_toast(UI_POWER_ERROR);
+    }
+    ui_console_notify_remote_state();
+}
+
+static const char *power_hint(const fixture_t *f) {
+    if (f->proto != PROTO_GODOX_MESH || g_console.blackout) return NULL;
+    if (f->power_source == GD_POWER_UNKNOWN) return UI_POWER_UNKNOWN;
+    if (f->power_source == GD_POWER_LAST) return f->on ? UI_LAST_ON : UI_LAST_OFF;
+    return NULL;
 }
 
 // ============================================================================
@@ -1759,6 +1794,13 @@ static void populate_control_panel(lv_obj_t *panel) {
     }
 
     if (sel->proto == PROTO_AMARAN_MESH) create_model_picker(phdr, sel);
+    if (sel->proto == PROTO_GODOX_MESH && sel_online && !g_console.blackout) {
+        s_model_picker = lv_dropdown_create(phdr);
+        lv_dropdown_set_options(s_model_picker, UI_POWER_OPTIONS);
+        lv_dropdown_set_text(s_model_picker, UI_POWER_CONFIRM);
+        style_fixture_picker(s_model_picker, sel->power_source == GD_POWER_UNKNOWN);
+        lv_obj_add_event_cb(s_model_picker, on_power_confirm, LV_EVENT_VALUE_CHANGED, sel);
+    }
 
     lv_obj_t *bpwr = lv_obj_create(phdr);
     style_clean_box(bpwr);
@@ -1773,7 +1815,10 @@ static void populate_control_panel(lv_obj_t *panel) {
     lv_obj_add_event_cb(bpwr, on_fixture_pwr_click, LV_EVENT_CLICKED, (void *)(uintptr_t)sel->id);
 
     lv_obj_t *bpwr_l = lv_label_create(bpwr);
-    lv_label_set_text(bpwr_l, !sel_online ? UI_OUTPUT_OFFLINE : pwr_on ? "● 输出开启" : "● 输出关闭");
+    const char *hint = power_hint(sel);
+    lv_label_set_text(bpwr_l, !sel_online ? UI_OUTPUT_OFFLINE :
+                      hint && sel->power_source == GD_POWER_UNKNOWN ? UI_POWER_START :
+                      hint ? hint : pwr_on ? UI_OUTPUT_ON : UI_OUTPUT_OFF);
     lv_obj_set_style_text_font(bpwr_l, &ui_font_14, 0);
     lv_obj_set_style_text_color(bpwr_l, pwr_on ? COL_GREEN : COL_TEXT_MUTED, 0);
     lv_obj_center(bpwr_l);
@@ -2151,6 +2196,10 @@ static void on_mixer_fader_touch(lv_event_t *e) {
 static void on_mixer_pwr_click(lv_event_t *e) {
     fixture_t *f = mixer_event_fixture(e);
     if (!f) return;
+    if (f->proto == PROTO_GODOX_MESH) {
+        if (!(console_model_fixture_list().online_mask & (1u << f->id))) return;
+        f->power_source = GD_POWER_LOCAL;
+    }
     f->on = !f->on;
     ble_emit_power(f);
     render_mixer_page();
@@ -2372,7 +2421,10 @@ static void render_mixer_page(void) {
         if (online) lv_obj_add_event_cb(btn, on_mixer_pwr_click, LV_EVENT_CLICKED, (void *)(uintptr_t)f->id);
 
         lv_obj_t *bl = lv_label_create(btn);
-        lv_label_set_text(bl, !online ? UI_OFFLINE : pwr_on ? "ON" : "MUTE");
+        const char *hint = power_hint(f);
+        lv_label_set_text(bl, !online ? UI_OFFLINE :
+                          hint && f->power_source == GD_POWER_UNKNOWN ? UI_MIX_UNKNOWN :
+                          hint ? hint : pwr_on ? UI_MIX_ON : UI_MIX_MUTE);
         lv_obj_set_style_text_font(bl, &ui_font_14, 0);
         lv_obj_set_style_text_color(bl, pwr_on ? COL_GREEN : COL_TEXT_DIM, 0);
         lv_obj_center(bl);
@@ -3364,7 +3416,8 @@ static void render_settings_page(void) {
             lv_obj_set_style_text_color(ri, online ? COL_TEXT_MUTED : COL_TEXT_DIM, 0);
 
             bool active = online && f->on && !g_console.blackout;
-            const char *st_txt = !online ? UI_OFFLINE : active ? UI_ONLINE : UI_POWER_OFF;
+            const char *hint = power_hint(f);
+            const char *st_txt = !online ? UI_OFFLINE : hint ? hint : active ? UI_ONLINE : UI_POWER_OFF;
             lv_color_t st_col = !online ? COL_TEXT_DIM : active ? COL_GREEN : COL_TEXT_MUTED;
             char rssi_buf[20] = "-- dBm";
             if (online) {
