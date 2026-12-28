@@ -129,6 +129,29 @@ uint16_t godox_report_id(const uint8_t addr[6], const uint8_t *data, size_t len)
     return any ? data[6] | (data[7] << 8) : 0;
 }
 
+uint16_t godox_report_node(const uint8_t addr[6], const uint8_t *data, size_t len) {
+    if (!godox_lookup(godox_report_id(addr, data, len))) return 0;
+    // Bytes 8..9 are the primary unicast address on the provisioned ML100Bi.
+    // Before provisioning they can be a MAC suffix. Require a separate 1828
+    // service observation and a live status response before restoring a node.
+    uint16_t node = data[8] | (data[9] << 8);
+    return node >= 2 && node < 0x8000 ? node : 0;
+}
+
+bool godox_proxy_service(uint8_t type, const uint8_t *data, size_t len) {
+    if (!data || len < 2) return false;
+    if (type == 0x16) len = 2; // Only the first UUID in Service Data
+    else if ((type != 0x02 && type != 0x03) || len % 2) return false;
+    for (size_t i = 0; i < len; i += 2)
+        if (data[i] == 0x28 && data[i + 1] == 0x18) return true;
+    return false;
+}
+
+bool godox_proxy_fresh(uint32_t now, uint32_t proxy_seen, uint32_t report_seen) {
+    // New name packets must not refresh evidence from before a Bluetooth reset.
+    return proxy_seen && report_seen && now - proxy_seen <= 5000 && now - report_seen <= 5000;
+}
+
 int godox_gm_limit(const amaran_profile_t *profile) {
     return profile->gm == GM_RANGE_100 ? 100 : profile->gm == GM_RANGE_50 ? 50 : 0;
 }
