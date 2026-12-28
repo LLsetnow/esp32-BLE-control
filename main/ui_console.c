@@ -722,19 +722,23 @@ static void on_step_button(lv_event_t *e) {
 }
 
 static void create_step_button(lv_obj_t *row, lv_obj_t *track, int direction, int height) {
+    bool disabled = lv_obj_is_disabled(track);
     lv_obj_t *btn = lv_obj_create(row);
     style_clean_box(btn);
     lv_obj_set_size(btn, STEP_W, height);
     lv_obj_set_style_radius(btn, 10, 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(btn, COL_BG_ELEVATED, 0);
-    lv_obj_set_style_bg_color(btn, COL_AMBER_DIM, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(btn, disabled ? COL_BG_BAR : COL_BG_ELEVATED, 0);
     lv_obj_set_style_border_width(btn, 1, 0);
     lv_obj_set_style_border_color(btn, COL_BORDER, 0);
-    lv_obj_set_style_border_color(btn, COL_AMBER, LV_STATE_PRESSED);
-    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_user_data(btn, track);
-    bind_step_button(btn, on_step_button, direction);
+    lv_obj_set_disabled(btn, disabled);
+    lv_obj_set_clickable(btn, !disabled);
+    if (!disabled) {
+        lv_obj_set_style_bg_color(btn, COL_AMBER_DIM, LV_STATE_PRESSED);
+        lv_obj_set_style_border_color(btn, COL_AMBER, LV_STATE_PRESSED);
+        lv_obj_set_user_data(btn, track);
+        bind_step_button(btn, on_step_button, direction);
+    }
     // The bundled font has no usable U+2212 glyph. Draw matching marks.
     for (int i = 0; i < (direction < 0 ? 1 : 2); ++i) {
         lv_obj_t *stroke = lv_obj_create(btn);
@@ -742,7 +746,7 @@ static void create_step_button(lv_obj_t *row, lv_obj_t *track, int direction, in
         lv_obj_remove_flag(stroke, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_size(stroke, i ? 3 : 17, i ? 17 : 3);
         lv_obj_set_style_radius(stroke, 2, 0);
-        lv_obj_set_style_bg_color(stroke, COL_AMBER, 0);
+        lv_obj_set_style_bg_color(stroke, disabled ? COL_TEXT_DIM : COL_AMBER, 0);
         lv_obj_set_style_bg_opa(stroke, LV_OPA_COVER, 0);
         lv_obj_center(stroke);
     }
@@ -2066,9 +2070,10 @@ static void populate_control_panel(lv_obj_t *panel) {
 // ============================================================================
 static void sync_all_mixer_eff_ui(lv_event_t *e) {
     bool scaled = (g_console.master_dimmer < 100);
+    uint32_t online = console_model_fixture_list().online_mask;
     for (int i = 0; i < FIXTURE_COUNT; i++) {
         fixture_t *f = &g_console.fixtures[i];
-        if (f->type == FIXTURE_TYPE_FLASH) continue;
+        if (!(online & (1u << i)) || f->type == FIXTURE_TYPE_FLASH) continue;
         uint8_t eff = fixture_get_effective_intensity(f);
         if (s_mix_sub[i]) {
             char sb[24];
@@ -2089,10 +2094,18 @@ static void sync_all_mixer_eff_ui(lv_event_t *e) {
     }
 }
 
-static void on_mixer_fader_touch(lv_event_t *e) {
+// The page rebuild waits for release. Reject events immediately if a light
+// times out while its fader is being dragged or a step button is held.
+static fixture_t *mixer_event_fixture(lv_event_t *e) {
     uint8_t fid = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
-    if (fid >= FIXTURE_COUNT) return;
-    fixture_t *f = &g_console.fixtures[fid];
+    if (fid >= FIXTURE_COUNT || !(console_model_fixture_list().online_mask & (1u << fid))) return NULL;
+    return &g_console.fixtures[fid];
+}
+
+static void on_mixer_fader_touch(lv_event_t *e) {
+    fixture_t *f = mixer_event_fixture(e);
+    if (!f) return;
+    uint8_t fid = f->id;
 
     if (f->type == FIXTURE_TYPE_FLASH) {
         uint8_t val = slider_value(e, f->power_idx, 0, AD200_STEP_COUNT - 1, 1, 1, true);
@@ -2131,9 +2144,8 @@ static void on_mixer_fader_touch(lv_event_t *e) {
 }
 
 static void on_mixer_pwr_click(lv_event_t *e) {
-    uint8_t fid = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
-    if (fid >= FIXTURE_COUNT) return;
-    fixture_t *f = &g_console.fixtures[fid];
+    fixture_t *f = mixer_event_fixture(e);
+    if (!f) return;
     f->on = !f->on;
     ble_mock_emit_fixture(f, f->on ? "推子台开启" : "推子台静音", -1);
     render_mixer_page();
@@ -2275,12 +2287,12 @@ static void render_mixer_page(void) {
         s_mix_val[i] = lv_label_create(nrow);
         lv_label_set_text(s_mix_val[i], vbuf);
         lv_obj_set_style_text_font(s_mix_val[i], &ui_font_16, 0);
-        lv_obj_set_style_text_color(s_mix_val[i], COL_TEXT_MAIN, 0);
+        lv_obj_set_style_text_color(s_mix_val[i], online ? COL_TEXT_MAIN : COL_TEXT_DIM, 0);
 
         char sbuf[24];
         if (is_flash) {
             snprintf(sbuf, sizeof(sbuf), "闪光独立");
-        } else if (scaled) {
+        } else if (online && scaled) {
             snprintf(sbuf, sizeof(sbuf), "实出 %u%%", eff);
         } else if (f->mode == LIGHT_MODE_CCT) {
             snprintf(sbuf, sizeof(sbuf), "%uK", f->cct);
@@ -2290,7 +2302,8 @@ static void render_mixer_page(void) {
         s_mix_sub[i] = lv_label_create(top);
         lv_label_set_text(s_mix_sub[i], sbuf);
         lv_obj_set_style_text_font(s_mix_sub[i], &ui_font_12, 0);
-        lv_obj_set_style_text_color(s_mix_sub[i], (!is_flash && scaled) ? COL_AMBER : COL_TEXT_MUTED, 0);
+        lv_obj_set_style_text_color(s_mix_sub[i], !online ? COL_TEXT_DIM :
+                                    (!is_flash && scaled) ? COL_AMBER : COL_TEXT_MUTED, 0);
 
         // Vertical fader track
         lv_obj_t *tr = lv_obj_create(strip);
@@ -2301,8 +2314,9 @@ static void render_mixer_page(void) {
         lv_obj_set_style_radius(tr, 10, 0);
         lv_obj_set_style_border_width(tr, 1, 0);
         lv_obj_set_style_border_color(tr, COL_BORDER, 0);
-        lv_obj_add_flag(tr, LV_OBJ_FLAG_CLICKABLE);
-        bind_slider(tr, on_mixer_fader_touch, (void *)(uintptr_t)f->id);
+        lv_obj_set_disabled(tr, !online);
+        lv_obj_set_clickable(tr, online);
+        if (online) bind_slider(tr, on_mixer_fader_touch, (void *)(uintptr_t)f->id);
 
         // Base fill
         lv_obj_t *bf = lv_obj_create(tr);
@@ -2310,12 +2324,13 @@ static void render_mixer_page(void) {
         lv_obj_set_size(bf, 52, (int32_t)lroundf(ratio * FADER_H));
         lv_obj_align(bf, LV_ALIGN_BOTTOM_LEFT, 0, 0);
         lv_obj_set_style_radius(bf, 8, 0);
-        lv_obj_set_style_bg_color(bf, is_flash ? COL_AMBER_DIM : lv_color_hex(0x282C36), 0);
+        lv_obj_set_style_bg_color(bf, !online ? COL_BG_ELEVATED :
+                                  is_flash ? COL_AMBER_DIM : lv_color_hex(0x282C36), 0);
         lv_obj_set_style_bg_opa(bf, LV_OPA_COVER, 0);
         lv_obj_clear_flag(bf, LV_OBJ_FLAG_CLICKABLE);
         s_mix_fill[i] = bf;
 
-        if (!is_flash) {
+        if (online && !is_flash) {
             lv_obj_t *ef = lv_obj_create(tr);
             style_clean_box(ef);
             lv_obj_set_size(ef, 52, (eff * FADER_H) / 100);
@@ -2328,13 +2343,13 @@ static void render_mixer_page(void) {
             lv_obj_set_style_border_color(ef, dot_col, 0);
             lv_obj_clear_flag(ef, LV_OBJ_FLAG_CLICKABLE);
             s_mix_eff[i] = ef;
-        } else {
+        } else if (online) {
             lv_obj_set_style_border_width(bf, 2, 0);
             lv_obj_set_style_border_side(bf, LV_BORDER_SIDE_TOP, 0);
             lv_obj_set_style_border_color(bf, COL_AMBER, 0);
         }
 
-        s_mix_cap[i] = create_fader_cap(tr, lv_color_hex(0xE5E7EB), lv_color_hex(0x111827), ratio);
+        s_mix_cap[i] = create_fader_cap(tr, online ? lv_color_hex(0xE5E7EB) : COL_TEXT_DIM, lv_color_hex(0x111827), ratio);
 
         create_fader_steps(strip, tr);
 
@@ -2347,8 +2362,9 @@ static void render_mixer_page(void) {
         lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(btn, 1, 0);
         lv_obj_set_style_border_color(btn, pwr_on ? COL_GREEN : COL_BORDER, 0);
-        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(btn, on_mixer_pwr_click, LV_EVENT_CLICKED, (void *)(uintptr_t)f->id);
+        lv_obj_set_disabled(btn, !online);
+        lv_obj_set_clickable(btn, online);
+        if (online) lv_obj_add_event_cb(btn, on_mixer_pwr_click, LV_EVENT_CLICKED, (void *)(uintptr_t)f->id);
 
         lv_obj_t *bl = lv_label_create(btn);
         lv_label_set_text(bl, !online ? UI_OFFLINE : pwr_on ? "ON" : "MUTE");
