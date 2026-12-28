@@ -15,6 +15,48 @@ uint8_t *amaran_telink_status_request(uint8_t out[10]) {
     return out;
 }
 
+uint8_t *amaran_telink_version_request(uint8_t out[10]) {
+    memset(out, 0, 10);
+    // CMD_VERSION = 0x00 (read), checksum = 0x00.
+    return out;
+}
+
+static uint32_t telink_bits(const uint8_t p[10], int start, int width) {
+    uint32_t out = 0;
+    for (int i = 0; i < width; ++i) {
+        int pos = start + i;
+        if ((p[pos >> 3] >> (pos & 7)) & 1u) out |= (1u << i);
+    }
+    return out;
+}
+
+bool amaran_telink_decode_version(const uint8_t p[10], amaran_version_t *out) {
+    if (!p || !out) return false;
+    memset(out, 0, sizeof(*out));
+    if (p[0] != telink_checksum(p)) return false;
+    if ((p[9] & 0x7F) != 0x00) return false;
+
+    uint8_t function = (uint8_t)telink_bits(p, 62, 4);
+    uint8_t cct_low = (uint8_t)telink_bits(p, 50, 7);
+    uint8_t cct_high = (uint8_t)telink_bits(p, 43, 7);
+    if (function == 0 && cct_low != cct_high) {
+        cct_low = 56;
+        cct_high = 56;
+    }
+    uint16_t min_k = (uint16_t)(cct_low * 100u);
+    uint16_t max_k = (uint16_t)(cct_high * 100u);
+    if (min_k < 1500 || max_k < min_k || max_k > 20000) return false;
+
+    out->valid = true;
+    out->protocol_version = (uint8_t)telink_bits(p, 66, 6);
+    out->function = function;
+    out->led_type = (uint8_t)telink_bits(p, 57, 5);
+    out->kind = function >= 2 ? AMARAN_KIND_RGB_CCT : AMARAN_KIND_BI_COLOR;
+    out->min_k = min_k;
+    out->max_k = max_k;
+    return true;
+}
+
 uint8_t *amaran_telink_onoff(bool on, uint8_t out[10]) {
     memset(out, 0, 10);
     out[8] = on ? 0x01 : 0x00;

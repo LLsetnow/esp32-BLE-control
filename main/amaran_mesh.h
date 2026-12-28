@@ -45,10 +45,14 @@ typedef struct {
     uint8_t  addr_type;
     uint16_t oob_info;
     bool sidus_report;
+    amaran_model_t uuid_model;
     uint16_t radio;
     uint8_t manual_radio;
     uint16_t proxy_addr;
+    bool same_network;
+    bool other_network;
     bool can_restore;
+    amaran_version_t live_ver;
     fixture_identity_t identity;
     bool paired;
     uint8_t  bearer;        // 0=discovery only, 1=PB-ADV, 2=PB-GATT
@@ -96,6 +100,7 @@ esp_err_t amaran_mesh_set_keys(const uint8_t net_key[16], const uint8_t app_key[
 esp_err_t amaran_mesh_set_slot(uint8_t slot, uint16_t unicast_addr, const char *opt_name);
 amaran_model_t amaran_mesh_model_override(uint8_t slot);
 amaran_model_t amaran_mesh_model(uint8_t slot);
+bool amaran_mesh_get_slot_version(uint8_t slot, amaran_version_t *out);
 esp_err_t amaran_mesh_set_model(uint8_t slot, amaran_model_t model);
 bool amaran_mesh_update_names(void);
 bool amaran_mesh_confirm_color(uint8_t slot, uint16_t addr);
@@ -110,6 +115,7 @@ bool amaran_mesh_is_scanning(void);
 bool mesh_last_godox_power(uint8_t slot, bool *on);
 esp_err_t mesh_remember_godox_power(uint8_t slot, uint16_t addr, bool on);
 esp_err_t mesh_restore_godox(const uint8_t mac[6], uint16_t addr);
+esp_err_t mesh_restore_fixture(const uint8_t mac[6], uint16_t addr);
 esp_err_t mesh_choose_godox(const uint8_t addr[6], uint8_t radio);
 int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count);
 esp_err_t amaran_mesh_pair_auto_by_uuid(const uint8_t uuid[AMARAN_SCAN_UUID_LEN]);
@@ -123,6 +129,7 @@ esp_err_t amaran_mesh_send_onoff(uint16_t dst, bool on);
 esp_err_t amaran_mesh_send_brightness(uint16_t dst, uint8_t pct);
 esp_err_t amaran_mesh_send_cct(uint16_t dst, uint16_t kelvin, uint8_t pct, int gm_neg100_pos100);
 esp_err_t amaran_mesh_send_hsi(uint16_t dst, uint16_t hue_deg, uint8_t sat_pct, uint8_t pct);
+esp_err_t amaran_mesh_send_version_req(uint16_t dst);
 esp_err_t amaran_mesh_send_status_req(uint16_t dst);
 void amaran_mesh_poll_all(void);
 void amaran_mesh_schedule_refresh(void);

@@ -39,9 +39,14 @@ fixture_identity_t fixture_identify_report(const char *name, uint16_t radio,
                  token(name, "Godox") || strstr(name, "神牛");
     bool sidus = token(name, "SLCK") || token(name, "Sidus") || token(name, "Aputure");
     amaran_model_t model = amaran_identify(name);
-    bool series = model && (token(name, "Ace") || token(name, "Pano") || token(name, "COB") ||
-                            token(name, "Ace25c") || token(name, "Ace25x") || token(name, "Pano120c") ||
-                            token(name, "COB60x") || token(name, "COB60xS"));
+    bool series = model && (token(name, "Ace") || token(name, "Pano") || token(name, "Ray") ||
+                            token(name, "Halo") || token(name, "Verge") || token(name, "COB") ||
+                            token(name, "Ace25c") || token(name, "Ace25x") ||
+                            token(name, "Pano60c") || token(name, "Pano120c") ||
+                            token(name, "Ray60c") || token(name, "Ray120c") ||
+                            token(name, "Ray360c") || token(name, "Ray660c") ||
+                            token(name, "COB60x") || token(name, "COB60xS") ||
+                            token(name, "COB60d") || token(name, "COB60dS"));
     bool amaran = token(name, "amaran") || strstr(name, "艾蒙拉") || series ||
                   (model && !strncasecmp(name, "amaran", 6));
     if (godox && (sidus || amaran || (reported && named &&
@@ -74,6 +79,31 @@ bool fixture_can_pair_sidus(fixture_identity_t id, uint8_t bearer, const uint8_t
 // Observed Sidus scan response includes its full address and protocol version.
 // A Telink company ID, MAC prefix or Mesh service alone is shared across brands.
 bool fixture_sidus_report(const uint8_t addr[6], const uint8_t *data, size_t len) {
-    return len == 29 && data[0] == 0x11 && data[1] == 0x02 && data[2] == 0 &&
+    return len == 29 && data && addr && data[0] == 0x11 && data[1] == 0x02 && data[2] == 0 &&
            !memcmp(data + 3, addr, 6) && data[9] == 0x02;
+}
+
+uint16_t fixture_sidus_node(const uint8_t addr[6], const uint8_t *data, size_t len) {
+    if (!fixture_sidus_report(addr, data, len)) return 0;
+    uint16_t node = (uint16_t)data[10] | ((uint16_t)data[11] << 8);
+    return (node >= 2 && node < 0x8000) ? node : 0;
+}
+
+bool fixture_proxy_net_id(uint8_t ad_type, const uint8_t *data, size_t len, uint8_t out_net_id[8]) {
+    // AD Type 0x16 (Service Data 16-bit), UUID 0x1828 (Mesh Proxy), Identification Type 0x00 (Network ID) + 8 bytes.
+    if (ad_type != 0x16 || !data || len != 11) return false;
+    if (data[0] != 0x28 || data[1] != 0x18 || data[2] != 0x00) return false;
+    if (out_net_id) memcpy(out_net_id, data + 3, 8);
+    return true;
+}
+
+amaran_model_t fixture_prov_service_model(uint8_t ad_type, const uint8_t *data, size_t len,
+                                          const uint8_t addr[6], bool *is_sidus) {
+    if (is_sidus) *is_sidus = false;
+    // AD Type 0x16 (Service Data 16-bit), UUID 0x1827 (Mesh Provisioning) + 16-byte Device UUID (+ 2-byte OOB).
+    if (ad_type != 0x16 || !data || !addr || len < 18) return AMARAN_UNKNOWN;
+    if (data[0] != 0x27 || data[1] != 0x18) return AMARAN_UNKNOWN;
+    const uint8_t *uuid = data + 2;
+    if (is_sidus) *is_sidus = amaran_uuid_is_sidus(uuid, addr);
+    return amaran_identify_uuid(uuid, addr);
 }

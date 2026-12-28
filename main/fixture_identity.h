@@ -26,3 +26,7 @@ fixture_identity_t fixture_identify_report(const char *name, uint16_t radio,
 bool fixture_can_pair(fixture_identity_t id, uint8_t bearer, const uint8_t uuid[16]);
 bool fixture_can_pair_sidus(fixture_identity_t id, uint8_t bearer, const uint8_t uuid[16]);
 bool fixture_sidus_report(const uint8_t addr[6], const uint8_t *data, size_t len);
+uint16_t fixture_sidus_node(const uint8_t addr[6], const uint8_t *data, size_t len);
+bool fixture_proxy_net_id(uint8_t ad_type, const uint8_t *data, size_t len, uint8_t out_net_id[8]);
+amaran_model_t fixture_prov_service_model(uint8_t ad_type, const uint8_t *data, size_t len,
+                                          const uint8_t addr[6], bool *is_sidus);

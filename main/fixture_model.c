@@ -48,7 +48,20 @@ const gel_swatch_t k_gel_swatches[GEL_COUNT] = {
 
 const amaran_profile_t *fixture_profile(const fixture_t *f) {
     const godox_model_t *gd = godox_saved(f->godox_kind);
-    return gd ? &gd->profile : amaran_profile(f->model);
+    if (gd) return &gd->profile;
+    if (f->model != AMARAN_UNKNOWN) return amaran_profile(f->model);
+    if (f->live_min_k && f->live_max_k >= f->live_min_k && f->id < FIXTURE_COUNT) {
+        static amaran_profile_t live[FIXTURE_COUNT];
+        live[f->id] = (amaran_profile_t){
+            .name = "",
+            .kind = f->type == FIXTURE_TYPE_RGB_CCT ? AMARAN_KIND_RGB_CCT : AMARAN_KIND_BI_COLOR,
+            .min_k = f->live_min_k,
+            .max_k = f->live_max_k,
+            .gm = f->type == FIXTURE_TYPE_RGB_CCT ? GM_STEPS : GM_NONE,
+        };
+        return &live[f->id];
+    }
+    return amaran_profile(AMARAN_UNKNOWN);
 }
 
 amaran_gm_scale_t fixture_gm_scale(const fixture_t *f) {
@@ -475,6 +488,8 @@ void console_model_sync_amaran_cfg(void) {
             f->connected = false;
             f->last_seen_ms = 0;
             f->rssi = 0;
+            f->live_min_k = 0;
+            f->live_max_k = 0;
         }
         f->paired = is_paired;
         f->model = amaran_mesh_model(i);
@@ -483,8 +498,15 @@ void console_model_sync_amaran_cfg(void) {
             f->proto = gd ? PROTO_GODOX_MESH : PROTO_AMARAN_MESH;
             strcpy(f->brand, gd ? "Godox" : "艾蒙拉");
             strcpy(f->proto_label, "Mesh");
+            amaran_version_t ver = {0};
+            if (!gd && amaran_mesh_get_slot_version(i, &ver)) {
+                f->live_min_k = ver.min_k;
+                f->live_max_k = ver.max_k;
+            }
             const amaran_profile_t *profile = fixture_profile(f);
-            switch ((gd || f->model) ? profile->kind : cfg->slot_kind[i]) {
+            amaran_light_kind_t eff_kind = (gd || f->model) ? profile->kind :
+                                           ver.valid ? ver.kind : cfg->slot_kind[i];
+            switch (eff_kind) {
             case AMARAN_KIND_RGB_CCT:  f->type = FIXTURE_TYPE_RGB_CCT; break;
             case AMARAN_KIND_BI_COLOR: f->type = FIXTURE_TYPE_BI_COLOR; break;
             default:                   f->type = FIXTURE_TYPE_UNKNOWN; break;
@@ -496,6 +518,9 @@ void console_model_sync_amaran_cfg(void) {
                 snprintf(f->name, sizeof(f->name), "%s", cfg->slot_name[i]);
             } else if (f->model) {
                 snprintf(f->name, sizeof(f->name), "amaran %s", profile->name);
+            } else if (ver.valid) {
+                snprintf(f->name, sizeof(f->name), "%s",
+                         ver.kind == AMARAN_KIND_RGB_CCT ? "艾蒙拉 全彩灯" : "艾蒙拉 双色灯");
             } else {
                 snprintf(f->name, sizeof(f->name), "蓝牙灯具");
             }
