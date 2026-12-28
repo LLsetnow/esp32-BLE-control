@@ -1,0 +1,389 @@
+#include "ble_mock_driver.h"
+#include "amaran_mesh.h"
+#include "ui_console.h"
+
+#include <stdio.h>
+#include <string.h>
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+
+static const char *TAG = "BLE_TX";
+
+#define BLE_THROTTLE_MS     60
+#define MAX_THROTTLE_SLOTS  32
+#define LOCAL_GRACE_MS      1500
+
+typedef struct {
+    ble_cmd_type_t type;
+    int throttle_slot;
+    fixture_t fixture;
+    uint8_t master_dimmer;
+    bool flag;
+    char action[48];
+} ble_msg_t;
+
+typedef struct {
+    bool pending;
+    int64_t last_sent_ms;
+    ble_msg_t msg;
+} throttle_entry_t;
+
+static QueueHandle_t s_queue = NULL;
+static throttle_entry_t s_slots[MAX_THROTTLE_SLOTS];
+static volatile int64_t s_last_local_tx_ms[FIXTURE_COUNT];
+static uint16_t s_godox_staged_addr[FIXTURE_COUNT];
+
+static int64_t now_ms(void) {
+    return esp_timer_get_time() / 1000;
+}
+
+static void send_godox_power(const fixture_t *f, bool on) {
+    bool online = fixture_is_online_at(f, now_ms());
+    if (amaran_mesh_send_onoff(f->mesh_addr, on) != ESP_OK || !online) return;
+    if (mesh_remember_godox_power(f->id, f->mesh_addr, on) != ESP_OK)
+        ESP_LOGW(TAG, "Unable to save Godox power hint for slot %u", f->id);
+}
+
+static void send_godox_settings(const fixture_t *f) {
+    uint8_t level = fixture_get_effective_intensity(f);
+    if (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL)
+        amaran_mesh_send_hsi(f->mesh_addr, f->hue, f->sat, level);
+    else
+        amaran_mesh_send_cct(f->mesh_addr, f->cct, level, f->gm);
+}
+
+static void send_mesh_fixture(const fixture_t *queued, const char *action, bool power) {
+    if (!queued || queued->id >= FIXTURE_COUNT) return;
+    const fixture_t *current = &g_console.fixtures[queued->id];
+    // Ignore pending slider events if a different fixture/profile took over this slot.
+    if (!current->paired || current->mesh_addr != queued->mesh_addr ||
+        current->proto != queued->proto || current->godox_kind != queued->godox_kind ||
+        current->model != queued->model || current->type != queued->type) return;
+    fixture_t output = *queued;
+    fixture_limit_color(&output);
+    const fixture_t *f = &output;
+    if (!fixture_uses_mesh(f) || f->mesh_addr < 0x0002) return;
+    if (f->id < FIXTURE_COUNT) {
+        s_last_local_tx_ms[f->id] = now_ms();
+    }
+
+    uint8_t eff = fixture_get_effective_intensity(f);
+    bool live = amaran_mesh_is_ready() && f->paired && (f->mesh_addr >= 0x0002);
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+
+    if (f->proto == PROTO_GODOX_MESH) {
+        if (!live || !fixture_is_online_at(current, now_ms())) return;
+        if (!current->on && !power) s_godox_staged_addr[f->id] = f->mesh_addr;
+        if (g_console.blackout || !current->on) {
+            if (power) send_godox_power(f, false);
+            return;
+        }
+        s_godox_staged_addr[f->id] = 0;
+        // Both controls share one frame. Use the latest values if a delayed
+        // brightness event crosses a CCT edit (or a power transition).
+        if (power) {
+            send_godox_power(f, true);
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        if (current->on && !g_console.blackout && current->mesh_addr == f->mesh_addr &&
+            current->godox_kind == f->godox_kind) send_godox_settings(current);
+        return;
+    }
+
+    if (live) {
+        if (!f->on || g_console.blackout) {
+            err = amaran_mesh_send_onoff(f->mesh_addr, false);
+        } else if (power) {
+            err = amaran_mesh_send_onoff(f->mesh_addr, true);
+        } else if (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL) {
+            err = amaran_mesh_send_hsi(f->mesh_addr, f->hue, f->sat, eff);
+        } else {
+            err = amaran_mesh_send_cct(f->mesh_addr, f->cct, eff, f->gm);
+        }
+    }
+
+    const char *tag_mode = live ? (err == ESP_OK ? "MESH TX" : "MESH ERR") : "MESH SIM";
+    if (f->mode == LIGHT_MODE_CCT) {
+        ESP_LOGI(TAG, "[%s] %s -> %s | OP:0x26 DST:0x%04X PWR:%d INT:%u%% CCT:%uK GM:%d",
+                 tag_mode, f->name, action, f->mesh_addr, f->on ? 1 : 0, eff, f->cct, f->gm);
+    } else {
+        const char *ms = (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL) ? "HSI" : "FX";
+        ESP_LOGI(TAG, "[%s] %s -> %s | OP:0x26 DST:0x%04X PWR:%d MODE:%s H:%u S:%u I:%u%%",
+                 tag_mode, f->name, action, f->mesh_addr, f->on ? 1 : 0, ms, f->hue, f->sat, eff);
+    }
+}
+
+static void dispatch_ble_msg(const ble_msg_t *m) {
+    switch (m->type) {
+    case BLE_CMD_POWER:
+    case BLE_CMD_FIXTURE_UPDATE: {
+        const fixture_t *f = &m->fixture;
+        if (fixture_uses_mesh(f)) {
+            send_mesh_fixture(f, m->action, m->type == BLE_CMD_POWER);
+        } else if (f->proto == PROTO_BLE_GATT) {
+            uint8_t eff = fixture_get_effective_intensity(f);
+            ESP_LOGI(TAG, "[BLE GATT] %s -> %s | UUID:0xFFF1 PWR:%d INT:%u%% CCT:%uK",
+                     f->name, m->action, f->on ? 1 : 0, eff, f->cct);
+        } else {
+            const ad200_step_t *p = &k_ad200_steps[f->power_idx < AD200_STEP_COUNT ? f->power_idx : 0];
+            char grp = (char)('A' + (f->group_idx & 3));
+            const char *fm = (f->flash_mode == FLASH_MODE_M) ? "M" :
+                             (f->flash_mode == FLASH_MODE_TTL ? "TTL" : "Multi");
+            ESP_LOGI(TAG, "[Godox 2.4G] %s (Grp %c) -> %s | Mode:%s Pwr:%s%s Mod:%s(%u%%)",
+                     f->name, grp, m->action, fm, p->main_str, p->sub_str,
+                     f->model_on ? "ON" : "OFF", f->model_int);
+        }
+        break;
+    }
+    case BLE_CMD_MASTER_SYNC:
+        if (amaran_mesh_is_ready() && !g_console.blackout) {
+            for (int i = 0; i < FIXTURE_COUNT; i++) {
+                const fixture_t *f = &g_console.fixtures[i];
+                if (fixture_uses_mesh(f) && f->on && f->mesh_addr >= 0x0002 &&
+                    fixture_is_online_at(f, now_ms())) {
+                    s_last_local_tx_ms[i] = now_ms();
+                    if (f->proto == PROTO_GODOX_MESH)
+                        send_godox_settings(f);
+                    else
+                        amaran_mesh_send_brightness(f->mesh_addr, fixture_get_effective_intensity(f));
+                    vTaskDelay(pdMS_TO_TICKS(15));
+                }
+            }
+        }
+        ESP_LOGI(TAG, "[MASTER SYNC] Grand Master -> %u%%", m->master_dimmer);
+        break;
+    case BLE_CMD_BLACKOUT:
+        if (amaran_mesh_is_ready()) {
+            int64_t t = now_ms();
+            for (int i = 0; i < AMARAN_SLOT_COUNT; i++) s_last_local_tx_ms[i] = t;
+            if (m->flag) {
+                amaran_mesh_send_onoff(AMARAN_GROUP_ALL, false);
+                for (int i = 0; i < FIXTURE_COUNT; ++i) {
+                    const fixture_t *f = &g_console.fixtures[i];
+                    if (f->paired && f->proto == PROTO_GODOX_MESH)
+                        send_godox_power(f, false);
+                }
+            } else {
+                for (int i = 0; i < FIXTURE_COUNT; i++) {
+                    const fixture_t *f = &g_console.fixtures[i];
+                    if (fixture_uses_mesh(f) && f->mesh_addr >= 0x0002) {
+                        if (f->proto == PROTO_GODOX_MESH)
+                            send_mesh_fixture(f, "场景同步", true);
+                        else
+                            amaran_mesh_send_onoff(f->mesh_addr, f->on);
+                        vTaskDelay(pdMS_TO_TICKS(25));
+                    }
+                }
+            }
+        }
+        ESP_LOGW(TAG, "[BROADCAST] %s", m->flag ? ">>> 全局 BLACKOUT 一键熄灯 <<<" : "解除 BLACKOUT，恢复输出");
+        break;
+    case BLE_CMD_SCENE_APPLY:
+        if (amaran_mesh_is_ready()) {
+            for (int i = 0; i < FIXTURE_COUNT; i++) {
+                const fixture_t *f = &g_console.fixtures[i];
+                if (fixture_uses_mesh(f) && f->mesh_addr >= 0x0002) {
+                    send_mesh_fixture(f, "场景同步", f->proto == PROTO_GODOX_MESH);
+                    vTaskDelay(pdMS_TO_TICKS(35));
+                }
+            }
+        }
+        ESP_LOGI(TAG, "[Scene Sync] 一键应用场景 [%s] (Master:%u%%) -> 同步 %d 台设备", m->action, m->master_dimmer, FIXTURE_COUNT);
+        break;
+    case BLE_CMD_SCENE_SAVE:
+        ESP_LOGI(TAG, "[NVS Flash] 已将当前灯具状态(Master %u%%)覆写保存至 [%s]", m->master_dimmer, m->action);
+        break;
+    case BLE_CMD_FLASH_TEST: {
+        char grp = (char)('A' + (m->fixture.group_idx & 3));
+        ESP_LOGW(TAG, "[Godox 2.4G] %s (Grp %c) -> >>> 触发 TEST 引闪测试 <<<", m->fixture.name, grp);
+        break;
+    }
+    case BLE_CMD_RECONNECT_ALL:
+        if (!m->flag) {
+            ESP_LOGI(TAG, "[BLE Scan] Polling Mesh nodes...");
+            amaran_mesh_poll_all();
+        } else {
+            ESP_LOGI(TAG, "[BLE Scan] BLE 节点状态刷新完成");
+        }
+        break;
+    case BLE_CMD_SYS_INFO:
+        ESP_LOGI(TAG, "[SYS] %s", m->action);
+        break;
+    }
+}
+
+void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_status_t *st) {
+    if (!st || !st->valid) return;
+    int idx = console_model_find_by_mesh_addr(src_addr);
+    if (idx < 0 || idx >= FIXTURE_COUNT) return;
+
+    fixture_t *f = &g_console.fixtures[idx];
+    const fixture_t before = *f;
+    if (st->is_hs && !f->model && f->type != FIXTURE_TYPE_RGB_CCT && amaran_mesh_confirm_color(f->id, src_addr)) {
+        f->type = FIXTURE_TYPE_RGB_CCT;
+    }
+    int64_t t = now_ms();
+    f->rssi = rssi;
+    f->connected = true;
+    f->last_seen_ms = t;
+
+    // Outside local-edit grace window: mirror real fixture changes (physical knob / iPad app) into UI
+    bool godox = f->proto == PROTO_GODOX_MESH;
+    bool staged = godox && !f->on && s_godox_staged_addr[idx] == src_addr;
+    if (!st->presence_only && !staged && t - s_last_local_tx_ms[idx] > LOCAL_GRACE_MS) {
+        // A0 carries brightness and temperature only, not the power flag.
+        if (!godox) f->on = st->on;
+        uint8_t pct = (uint8_t)((st->intensity + 5) / 10);
+        if (pct > 100) pct = 100;
+        if (!godox || g_console.master_dimmer == 100)
+            f->intensity = pct;
+        if (st->is_hs && f->type == FIXTURE_TYPE_RGB_CCT) {
+            if (f->mode != LIGHT_MODE_WHEEL) f->mode = LIGHT_MODE_HSI;
+            f->hue = st->hue;
+            f->sat = st->sat;
+        } else if (!st->is_hs) {
+            f->mode = LIGHT_MODE_CCT;
+            if (amaran_limit_cct(fixture_profile(f), st->cct_kelvin) == st->cct_kelvin) {
+                f->cct = st->cct_kelvin;
+            }
+            f->gm = fixture_gm_scale(f) == GM_NONE ? 0 : (int8_t)(godox ? st->gm : st->gm * 10);
+        }
+    }
+
+    // Rebuilding all controls for each unchanged poll reply can swallow
+    // the next tap. RSSI is only visible on the settings page.
+    if (!before.connected || (g_console.active_tab == TAB_SETTINGS && before.rssi != rssi) ||
+        before.type != f->type || before.on != f->on || before.mode != f->mode ||
+        before.intensity != f->intensity || before.cct != f->cct ||
+        before.gm != f->gm || before.hue != f->hue || before.sat != f->sat) {
+        ui_console_notify_remote_state();
+    }
+}
+
+static void ble_comm_task(void *arg) {
+    (void)arg;
+    ESP_LOGI(TAG, "Core %d BLE Dispatcher ready (Amaran + Godox Mesh + 60ms throttle, Wi-Fi disabled)", xPortGetCoreID());
+
+    ble_msg_t msg;
+    for (;;) {
+        if (xQueueReceive(s_queue, &msg, pdMS_TO_TICKS(15)) == pdTRUE) {
+            if (msg.throttle_slot >= 0 && msg.throttle_slot < MAX_THROTTLE_SLOTS) {
+                throttle_entry_t *e = &s_slots[msg.throttle_slot];
+                int64_t t = now_ms();
+                if (t - e->last_sent_ms >= BLE_THROTTLE_MS) {
+                    e->last_sent_ms = t;
+                    e->pending = false;
+                    dispatch_ble_msg(&msg);
+                } else {
+                    e->msg = msg;
+                    e->pending = true;
+                }
+            } else {
+                dispatch_ble_msg(&msg);
+            }
+        }
+
+        int64_t t = now_ms();
+        for (int i = 0; i < MAX_THROTTLE_SLOTS; i++) {
+            if (s_slots[i].pending && (t - s_slots[i].last_sent_ms >= BLE_THROTTLE_MS)) {
+                s_slots[i].last_sent_ms = t;
+                s_slots[i].pending = false;
+                dispatch_ble_msg(&s_slots[i].msg);
+            }
+        }
+    }
+}
+
+void ble_mock_driver_start(void) {
+    if (s_queue) return;
+    memset(s_slots, 0, sizeof(s_slots));
+    memset((void *)s_last_local_tx_ms, 0, sizeof(s_last_local_tx_ms));
+    s_queue = xQueueCreate(32, sizeof(ble_msg_t));
+    xTaskCreatePinnedToCore(ble_comm_task, "ble_comm_task", 5120, NULL, 4, NULL, 0);
+}
+
+static void enqueue_msg(const ble_msg_t *m) {
+    if (!s_queue) return;
+    xQueueSend(s_queue, m, 0);
+}
+
+void ble_mock_emit_fixture(const fixture_t *f, const char *action_desc, int throttle_slot) {
+    if (!f) return;
+    ble_msg_t m = {0};
+    m.type = BLE_CMD_FIXTURE_UPDATE;
+    m.throttle_slot = throttle_slot;
+    m.fixture = *f;
+    snprintf(m.action, sizeof(m.action), "%s", action_desc ? action_desc : "更新");
+    enqueue_msg(&m);
+}
+
+void ble_emit_power(const fixture_t *f) {
+    if (!f) return;
+    ble_msg_t m = {.type = BLE_CMD_POWER, .throttle_slot = -1, .fixture = *f};
+    snprintf(m.action, sizeof(m.action), "power=%d", f->on);
+    enqueue_msg(&m);
+}
+
+void ble_mock_emit_master(uint8_t master_dimmer, bool immediate) {
+    ble_msg_t m = {0};
+    m.type = BLE_CMD_MASTER_SYNC;
+    m.throttle_slot = immediate ? -1 : (MAX_THROTTLE_SLOTS - 1);
+    m.master_dimmer = master_dimmer;
+    enqueue_msg(&m);
+}
+
+void ble_mock_emit_blackout(bool active) {
+    ble_msg_t m = {0};
+    m.type = BLE_CMD_BLACKOUT;
+    m.throttle_slot = -1;
+    m.flag = active;
+    enqueue_msg(&m);
+}
+
+void ble_mock_emit_scene_apply(const scene_t *sc) {
+    if (!sc) return;
+    ble_msg_t m = {0};
+    m.type = BLE_CMD_SCENE_APPLY;
+    m.throttle_slot = -1;
+    m.master_dimmer = sc->master_dimmer;
+    snprintf(m.action, sizeof(m.action), "%s", sc->name);
+    enqueue_msg(&m);
+}
+
+void ble_mock_emit_scene_save(const scene_t *sc) {
+    if (!sc) return;
+    ble_msg_t m = {0};
+    m.type = BLE_CMD_SCENE_SAVE;
+    m.throttle_slot = -1;
+    m.master_dimmer = sc->master_dimmer;
+    snprintf(m.action, sizeof(m.action), "%s", sc->name);
+    enqueue_msg(&m);
+}
+
+void ble_mock_emit_flash_test(const fixture_t *f) {
+    if (!f) return;
+    ble_msg_t m = {0};
+    m.type = BLE_CMD_FLASH_TEST;
+    m.throttle_slot = -1;
+    m.fixture = *f;
+    enqueue_msg(&m);
+}
+
+void ble_mock_emit_reconnect(bool finished) {
+    ble_msg_t m = {0};
+    m.type = BLE_CMD_RECONNECT_ALL;
+    m.throttle_slot = -1;
+    m.flag = finished;
+    enqueue_msg(&m);
+}
+
+void ble_mock_emit_sys(const char *msg) {
+    ble_msg_t m = {0};
+    m.type = BLE_CMD_SYS_INFO;
+    m.throttle_slot = -1;
+    snprintf(m.action, sizeof(m.action), "%s", msg ? msg : "");
+    enqueue_msg(&m);
+}

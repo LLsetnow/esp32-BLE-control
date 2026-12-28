@@ -1,0 +1,2142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP32-S3-Touch-LCD-4.3 多品牌控灯台原型 (800×480)</title>
+  <style>
+    /* =========================================================================
+       1. 全局与硬件外框样式 (纯原生 CSS，零外部依赖)
+       ========================================================================= */
+    :root {
+      --bg-page: #050608;
+      --bg-screen: #0D0E12;
+      --bg-bar: #14171D;
+      --bg-card: #1A1D24;
+      --bg-elevated: #222630;
+      --border-subtle: #2C313C;
+      --accent-amber: #FF9500;
+      --accent-red: #E53935;
+      --accent-green: #22C55E;
+      --text-main: #F3F4F6;
+      --text-sub: #D1D5DB;
+      --text-muted: #9CA3AF;
+      --text-dim: #6B7280;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      margin: 0;
+      padding: 20px 16px 36px;
+      background-color: var(--bg-page);
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 100vh;
+      overflow-x: auto;
+    }
+
+    button {
+      font-family: inherit;
+      cursor: pointer;
+      border: none;
+      outline: none;
+      background: none;
+      color: inherit;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* 硬件外框模拟 */
+    .hardware-bezel {
+      background: #12141A;
+      border: 2px solid #232732;
+      border-radius: 18px;
+      padding: 16px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.78);
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    /* 严格 1:1 800×480 像素主屏幕容器 */
+    #lcd-viewport {
+      width: 800px;
+      height: 480px;
+      min-width: 800px;
+      min-height: 480px;
+      max-width: 800px;
+      max-height: 480px;
+      background-color: var(--bg-screen);
+      border-radius: 6px;
+      overflow: hidden;
+      position: relative;
+      user-select: none;
+      -webkit-user-select: none;
+      border: 1px solid #262A34;
+      transition: filter 0.1s ease, box-shadow 0.2s ease;
+    }
+
+    #lcd-viewport.blackout-active {
+      box-shadow: inset 0 0 0 3px var(--accent-red);
+    }
+
+    /* 滚动条美化 */
+    .scroll-y {
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: #2C313C transparent;
+    }
+    .scroll-y::-webkit-scrollbar { width: 4px; }
+    .scroll-y::-webkit-scrollbar-track { background: transparent; }
+    .scroll-y::-webkit-scrollbar-thumb { background: #2C313C; border-radius: 2px; }
+
+    /* =========================================================================
+       2. 顶部状态栏 (800 × 44 px)
+       ========================================================================= */
+    .top-bar {
+      width: 800px;
+      height: 44px;
+      background: var(--bg-bar);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .nav-tabs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 100%;
+    }
+
+    .nav-tab {
+      position: relative;
+      height: 44px;
+      padding: 0 16px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: color 0.15s ease;
+    }
+    .nav-tab:hover { color: #FFFFFF; }
+    .nav-tab.active { color: #FFFFFF; }
+    .nav-tab.active::after {
+      content: "";
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 0;
+      height: 3px;
+      border-radius: 3px 3px 0 0;
+      background: var(--accent-amber);
+    }
+
+    .top-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .master-badge {
+      display: none;
+      align-items: center;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--accent-amber);
+      color: #0D0E12;
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .master-badge.show { display: inline-flex; }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      font-size: 12px;
+      color: var(--text-sub);
+    }
+
+    .dot-green {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent-green);
+    }
+
+    .battery-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--text-sub);
+    }
+
+    .btn-blackout {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      border: 1px solid var(--accent-red);
+      background: #2B1416;
+      color: #FCA5A5;
+      transition: transform 0.1s ease, background 0.15s ease;
+    }
+    .btn-blackout:active { transform: scale(0.95); }
+    .btn-blackout.active {
+      animation: blackoutPulse 1.1s infinite ease-in-out;
+    }
+
+    @keyframes blackoutPulse {
+      0%, 100% { background: #E53935; color: #FFFFFF; }
+      50% { background: #991B1B; color: #FECACA; }
+    }
+
+    /* 主内容区 (800 × 436 px) */
+    #screen-content {
+      width: 800px;
+      height: 436px;
+      position: relative;
+      overflow: hidden;
+      background: var(--bg-screen);
+    }
+
+    /* 引闪白光反馈层 */
+    .flash-overlay {
+      pointer-events: none;
+      position: absolute;
+      inset: 0;
+      background: #FFFFFF;
+      opacity: 0;
+      z-index: 60;
+    }
+    .flash-overlay.firing {
+      animation: flashBurst 0.28s ease-out forwards;
+    }
+    @keyframes flashBurst {
+      0% { opacity: 0.92; }
+      100% { opacity: 0; }
+    }
+
+    /* 屏内 Toast */
+    #lcd-toast {
+      pointer-events: none;
+      position: absolute;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--bg-elevated);
+      border: 1px solid var(--accent-amber);
+      color: #FFFFFF;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 16px;
+      border-radius: 8px;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+      z-index: 50;
+      white-space: nowrap;
+    }
+
+    /* =========================================================================
+       3. 控灯页布局 (左侧 240×436 + 右侧 560×436)
+       ========================================================================= */
+    .control-layout {
+      width: 800px;
+      height: 436px;
+      display: flex;
+    }
+
+    .fixture-list {
+      width: 240px;
+      height: 436px;
+      background: #101217;
+      border-right: 1px solid var(--border-subtle);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .fixture-card {
+      position: relative;
+      height: 78px;
+      min-height: 78px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      padding: 0 8px 0 14px;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .fixture-card.selected {
+      background: var(--bg-elevated);
+      border-color: var(--accent-amber);
+    }
+
+    .fixture-bar {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 6px;
+    }
+
+    .fixture-info {
+      flex: 1;
+      min-width: 0;
+      padding-right: 6px;
+    }
+
+    .fixture-name-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .fixture-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: #FFFFFF;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .proto-tag {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: #262B36;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .fixture-meta {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .card-pwr-btn {
+      width: 40px;
+      height: 40px;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      background: #14171D;
+      color: var(--text-dim);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .card-pwr-btn.on {
+      background: #162B1E;
+      border-color: var(--accent-green);
+      color: var(--accent-green);
+    }
+
+    /* 右侧动态控制区 (560 × 436 px) */
+    .control-panel {
+      width: 560px;
+      height: 436px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .panel-header {
+      height: 50px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: #12151B;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .mode-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .mode-btn {
+      height: 34px;
+      padding: 0 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+    }
+    .mode-btn.active {
+      background: var(--accent-amber);
+      border-color: var(--accent-amber);
+      color: #0D0E12;
+    }
+
+    .big-pwr-btn {
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-card);
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .big-pwr-btn.on {
+      background: #162B1E;
+      border-color: var(--accent-green);
+      color: var(--accent-green);
+    }
+
+    .panel-body {
+      flex: 1;
+      padding: 14px 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      overflow: hidden;
+    }
+
+    /* 粗条形水平触控滑块 */
+    .slider-block {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .slider-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      color: var(--text-sub);
+    }
+
+    .slider-value {
+      font-size: 16px;
+      font-weight: 800;
+      color: #FFFFFF;
+    }
+
+    .touch-slider-h {
+      position: relative;
+      height: 52px;
+      border-radius: 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+      cursor: pointer;
+      touch-action: none;
+    }
+
+    .touch-slider-h .fill {
+      position: absolute;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      pointer-events: none;
+    }
+
+    .touch-slider-h .thumb-line {
+      position: absolute;
+      top: 4px;
+      bottom: 4px;
+      width: 4px;
+      border-radius: 2px;
+      background: #FFFFFF;
+      box-shadow: 0 0 6px rgba(0, 0, 0, 0.7);
+      transform: translateX(-50%);
+      pointer-events: none;
+    }
+
+    .preset-row {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+    }
+
+    .preset-btn {
+      height: 40px;
+      border-radius: 8px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-sub);
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .preset-btn.active {
+      background: #2B2012;
+      border-color: var(--accent-amber);
+      color: var(--accent-amber);
+    }
+
+    .gel-row {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 8px;
+    }
+
+    .gel-btn {
+      height: 44px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: #FFFFFF;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+    }
+
+    .fx-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+
+    .fx-card {
+      height: 82px;
+      border-radius: 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-sub);
+    }
+    .fx-card.active {
+      background: #2B2012;
+      border-color: var(--accent-amber);
+      color: var(--accent-amber);
+    }
+
+    /* AD200 闪光灯控制区 */
+    .group-pills {
+      display: flex;
+      gap: 5px;
+    }
+    .group-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 7px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+      font-size: 13px;
+      font-weight: 800;
+    }
+    .group-btn.active {
+      background: #222630;
+      border-color: var(--accent-amber);
+      color: var(--accent-amber);
+    }
+
+    .flash-power-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      padding: 18px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .step-btn {
+      width: 96px;
+      height: 96px;
+      border-radius: 14px;
+      background: var(--bg-elevated);
+      border: 1px solid #374151;
+      color: #FFFFFF;
+      font-size: 38px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .step-btn:active {
+      background: var(--accent-amber);
+      color: #0D0E12;
+      border-color: var(--accent-amber);
+    }
+
+    .flash-readout {
+      text-align: center;
+    }
+    .flash-main-val {
+      font-size: 54px;
+      font-weight: 800;
+      line-height: 1.05;
+      color: #FFFFFF;
+    }
+    .flash-sub-val {
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--accent-amber);
+      margin-top: 2px;
+      min-height: 26px;
+    }
+    .flash-hint {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    .flash-bottom-row {
+      display: grid;
+      grid-template-columns: 1.3fr 1fr;
+      gap: 12px;
+      height: 108px;
+    }
+
+    .model-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .btn-test-flash {
+      border-radius: 12px;
+      background: linear-gradient(180deg, #FF9F1A 0%, #E07A00 100%);
+      border: 1px solid #FFB74D;
+      color: #0D0E12;
+      font-size: 18px;
+      font-weight: 900;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      box-shadow: 0 4px 14px rgba(255, 149, 0, 0.25);
+    }
+    .btn-test-flash:active { transform: scale(0.97); }
+
+    /* =========================================================================
+       4. 推子台页 (5 路单灯推子 + 竖线 + 最右侧总控 MASTER 推子)
+       ========================================================================= */
+    .mixer-layout {
+      width: 800px;
+      height: 436px;
+      padding: 10px;
+      display: flex;
+      align-items: stretch;
+      background: var(--bg-screen);
+    }
+
+    .mixer-channels {
+      flex: 1;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+    }
+
+    .mixer-strip {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 10px 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .mixer-divider {
+      width: 2px;
+      background: rgba(255, 149, 0, 0.45);
+      margin: 8px 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    .mixer-master {
+      width: 128px;
+      flex-shrink: 0;
+      background: #1F1A14;
+      border: 2px solid var(--accent-amber);
+      border-radius: 12px;
+      padding: 10px 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .touch-fader-v {
+      position: relative;
+      width: 54px;
+      height: 244px;
+      border-radius: 10px;
+      background: #13151B;
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+      cursor: pointer;
+      touch-action: none;
+    }
+
+    .touch-fader-v .fill-v,
+    .touch-fader-v .fill-eff-v {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      pointer-events: none;
+    }
+
+    .touch-fader-v .cap-v {
+      position: absolute;
+      left: 4px;
+      right: 4px;
+      height: 16px;
+      border-radius: 4px;
+      background: #E5E7EB;
+      border: 1px solid #111827;
+      transform: translateY(50%);
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .touch-fader-v .cap-v::after {
+      content: "";
+      width: 24px;
+      height: 2px;
+      background: #1F2937;
+      border-radius: 1px;
+    }
+
+    .mix-btn {
+      width: 100%;
+      height: 36px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 800;
+      border: 1px solid var(--border-subtle);
+      background: #14171D;
+      color: var(--text-dim);
+    }
+    .mix-btn.on {
+      background: #162B1E;
+      border-color: var(--accent-green);
+      color: var(--accent-green);
+    }
+    .mix-btn.reset-active {
+      background: var(--accent-amber);
+      border-color: #FFB74D;
+      color: #0D0E12;
+    }
+
+    /* =========================================================================
+       5. 场景页 (3 × 2 网格)
+       ========================================================================= */
+    .scenes-layout {
+      width: 800px;
+      height: 436px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .scenes-grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      grid-template-rows: repeat(2, 1fr);
+      gap: 12px;
+    }
+
+    .scene-card {
+      position: relative;
+      overflow: hidden;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      cursor: pointer;
+    }
+    .scene-card.active {
+      background: var(--bg-elevated);
+      border-color: var(--accent-amber);
+    }
+
+    .scene-progress {
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      height: 4px;
+      width: 0%;
+      background: var(--accent-amber);
+      pointer-events: none;
+    }
+
+    /* =========================================================================
+       6. 设置页 (左右两栏)
+       ========================================================================= */
+    .settings-layout {
+      width: 800px;
+      height: 436px;
+      padding: 14px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    .settings-col {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .settings-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      padding: 14px;
+    }
+
+    /* =========================================================================
+       7. 外部模拟串口日志面板
+       ========================================================================= */
+    .log-wrapper {
+      width: 836px;
+      margin-top: 14px;
+    }
+
+    .log-meta-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-muted);
+      padding: 0 4px 8px;
+    }
+
+    .log-panel {
+      background: var(--bg-screen);
+      border: 1px solid #232732;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .log-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      background: var(--bg-bar);
+      border-bottom: 1px solid #232732;
+      font-size: 12px;
+      color: var(--text-sub);
+    }
+
+    .log-list {
+      height: 132px;
+      padding: 10px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.6;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 硬件外框：包裹严格 800×480 像素视口 -->
+  <div class="hardware-bezel">
+    <div id="lcd-viewport">
+      <!-- 引闪测试白光反馈层 -->
+      <div id="flash-overlay" class="flash-overlay"></div>
+
+      <!-- 顶部状态栏 (800 × 44 px) -->
+      <header class="top-bar">
+        <nav class="nav-tabs" id="top-nav">
+          <button data-tab="control" class="nav-tab active">控灯</button>
+          <button data-tab="mixer" class="nav-tab">推子台</button>
+          <button data-tab="scenes" class="nav-tab">场景</button>
+          <button data-tab="settings" class="nav-tab">设置</button>
+        </nav>
+
+        <div class="top-right">
+          <div id="master-badge" class="master-badge tabular">M:100%</div>
+
+          <div class="status-pill tabular">
+            <span class="dot-green"></span>
+            <span>BLE 5/5</span>
+          </div>
+
+          <div class="battery-box tabular">
+            <svg width="18" height="12" viewBox="0 0 24 14" fill="none">
+              <rect x="1" y="1" width="19" height="12" rx="2" stroke="#22C55E" stroke-width="2"></rect>
+              <rect x="21" y="4" width="2.5" height="6" rx="1" fill="#22C55E"></rect>
+              <rect x="4" y="4" width="12" height="6" rx="1" fill="#22C55E"></rect>
+            </svg>
+            <span>86%</span>
+          </div>
+
+          <button id="btn-blackout" class="btn-blackout">BLACKOUT</button>
+        </div>
+      </header>
+
+      <!-- 主内容区 (800 × 436 px) -->
+      <main id="screen-content"></main>
+
+      <!-- 屏内 Toast -->
+      <div id="lcd-toast">已保存</div>
+    </div>
+  </div>
+
+  <!-- 屏幕下方：可折叠模拟串口发包日志面板 -->
+  <div class="log-wrapper">
+    <div class="log-meta-bar">
+      <span>1:1 严格 800×480 像素视口 · 微雪 ESP32-S3-Touch-LCD-4.3 多品牌控灯台原型</span>
+      <button id="toggle-log-btn" style="color:#FF9500; font-size:12px; font-weight:600;">收起串口日志</button>
+    </div>
+
+    <div id="ble-log-panel" class="log-panel">
+      <div class="log-header">
+        <div style="display:flex; align-items:center; gap:8px; font-weight:600;">
+          <span style="width:8px; height:8px; border-radius:50%; background:#FF9500;"></span>
+          <span>模拟 ESP32 BLE 串口发包日志 (60ms 节流)</span>
+        </div>
+        <button id="clear-log-btn" style="padding:3px 10px; border-radius:5px; background:#1A1D24; border:1px solid #2C313C; color:#9CA3AF; font-size:11px;">
+          清空日志
+        </button>
+      </div>
+      <div id="ble-log-list" class="log-list scroll-y">
+        <div style="color:#22C55E;">[SYS] ESP32-S3-Touch-LCD-4.3 启动完成 (LVGL 800×480, OPI PSRAM 8MB, BLE Mesh Proxy + GATT Ready)</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. 数据模型与出厂默认配置
+    // =========================================================================
+
+    // AD200 1/256 到 1/1 的 1/3 档功率表 (共 25 档)
+    const AD200_POWER_STEPS = [
+      { main: '1/256', sub: '' },     { main: '1/256', sub: '+0.3' }, { main: '1/256', sub: '+0.7' },
+      { main: '1/128', sub: '' },     { main: '1/128', sub: '+0.3' }, { main: '1/128', sub: '+0.7' },
+      { main: '1/64',  sub: '' },     { main: '1/64',  sub: '+0.3' }, { main: '1/64',  sub: '+0.7' },
+      { main: '1/32',  sub: '' },     { main: '1/32',  sub: '+0.3' }, { main: '1/32',  sub: '+0.7' },
+      { main: '1/16',  sub: '' },     { main: '1/16',  sub: '+0.3' }, { main: '1/16',  sub: '+0.7' },
+      { main: '1/8',   sub: '' },     { main: '1/8',   sub: '+0.3' }, { main: '1/8',   sub: '+0.7' },
+      { main: '1/4',   sub: '' },     { main: '1/4',   sub: '+0.3' }, { main: '1/4',   sub: '+0.7' },
+      { main: '1/2',   sub: '' },     { main: '1/2',   sub: '+0.3' }, { main: '1/2',   sub: '+0.7' },
+      { main: '1/1',   sub: '' }
+    ];
+
+    const FX_LIST = [
+      { id: 0, name: '闪电', icon: '⚡' },
+      { id: 1, name: '电视', icon: '📺' },
+      { id: 2, name: '坏灯泡', icon: '💡' },
+      { id: 3, name: '警车', icon: '🚨' },
+      { id: 4, name: '火焰', icon: '🔥' },
+      { id: 5, name: '呼吸', icon: '🌊' }
+    ];
+
+    const GEL_SWATCHES = [
+      { name: 'CTO 橙', hue: 28,  sat: 90, hex: '#FF8C1A' },
+      { name: 'CTB 蓝', hue: 205, sat: 85, hex: '#2699FF' },
+      { name: '青色',   hue: 180, sat: 95, hex: '#0DE5E5' },
+      { name: '洋红',   hue: 315, sat: 90, hex: '#F024BA' },
+      { name: '红色',   hue: 0,   sat: 95, hex: '#F22626' },
+      { name: '翠绿',   hue: 145, sat: 90, hex: '#19D969' }
+    ];
+
+    function createDefaultFixtures() {
+      return [
+        {
+          id: 0, name: '300c 主灯', brand: '艾蒙拉', protocol: 'Mesh', addr: '0x0101', type: 'rgb_cct',
+          on: true, mode: 'CCT', intensity: 75, cct: 5600, gm: 0, hue: 28, sat: 85, fx: 0, fxSpeed: 5, rssi: -52
+        },
+        {
+          id: 1, name: 'Pano 120c 辅灯', brand: '艾蒙拉', protocol: 'Mesh', addr: '0x0102', type: 'rgb_cct',
+          on: true, mode: 'CCT', intensity: 50, cct: 5600, gm: 0, hue: 315, sat: 90, fx: 1, fxSpeed: 4, rssi: -58
+        },
+        {
+          id: 2, name: '25c 轮廓灯', brand: '艾蒙拉', protocol: 'Mesh', addr: '0x0103', type: 'rgb_cct',
+          on: true, mode: 'CCT', intensity: 40, cct: 3200, gm: 0, hue: 205, sat: 85, fx: 3, fxSpeed: 6, rssi: -56
+        },
+        {
+          id: 3, name: 'MB100Bi 顶灯', brand: 'Bi-Color', protocol: 'BLE', addr: 'GATT-04', type: 'bi_color',
+          on: true, mode: 'CCT', intensity: 60, cct: 4500, gm: 0, hue: 0, sat: 0, fx: 0, fxSpeed: 5, rssi: -64
+        },
+        {
+          id: 4, name: 'AD200 闪光灯', brand: 'Godox', protocol: '2.4G', addr: 'XPro-CH12', type: 'flash',
+          on: true, flashMode: 'M', group: 'A', powerIdx: 13, ttlEv: 0.0, multiHz: 5, multiTimes: 5,
+          modelOn: true, modelInt: 50, rssi: -48
+        }
+      ];
+    }
+
+    function createDefaultScenes() {
+      return [
+        {
+          id: 0, name: '访谈暖调', desc: '4200K 柔和主光 + 暖色轮廓', masterDimmer: 100,
+          snapshot: [
+            { on: true, mode: 'CCT', intensity: 75, cct: 4200, gm: 0 },
+            { on: true, mode: 'CCT', intensity: 45, cct: 3200, gm: 0 },
+            { on: true, mode: 'CCT', intensity: 50, cct: 3200, gm: 0 },
+            { on: true, mode: 'CCT', intensity: 35, cct: 4200 },
+            { on: false, flashMode: 'M', group: 'A', powerIdx: 12, ttlEv: 0.0, modelOn: false, modelInt: 30 }
+          ]
+        },
+        {
+          id: 1, name: '棚拍纯白', desc: '全 5600K 标准日光布光', masterDimmer: 100,
+          snapshot: [
+            { on: true, mode: 'CCT', intensity: 85, cct: 5600, gm: 0 },
+            { on: true, mode: 'CCT', intensity: 65, cct: 5600, gm: 0 },
+            { on: true, mode: 'CCT', intensity: 50, cct: 5600, gm: 0 },
+            { on: true, mode: 'CCT', intensity: 60, cct: 5600 },
+            { on: false, flashMode: 'M', group: 'A', powerIdx: 15, ttlEv: 0.0, modelOn: false, modelInt: 50 }
+          ]
+        },
+        {
+          id: 2, name: '赛博蓝粉', desc: '青蓝主光 + 洋红氛围轮廓', masterDimmer: 100,
+          snapshot: [
+            { on: true, mode: 'HSI', intensity: 80, hue: 200, sat: 90, cct: 5600, gm: 0 },
+            { on: true, mode: 'HSI', intensity: 70, hue: 318, sat: 95, cct: 4500, gm: 0 },
+            { on: true, mode: 'HSI', intensity: 85, hue: 185, sat: 90, cct: 5600, gm: 0 },
+            { on: false, mode: 'CCT', intensity: 20, cct: 5600 },
+            { on: true, flashMode: 'M', group: 'A', powerIdx: 13, ttlEv: 0.0, modelOn: false, modelInt: 40 }
+          ]
+        },
+        {
+          id: 3, name: '电影青橙', desc: '3200K 暖人像 + 冰蓝背景光', masterDimmer: 100,
+          snapshot: [
+            { on: true, mode: 'CCT', intensity: 80, cct: 3200, gm: 0 },
+            { on: true, mode: 'HSI', intensity: 65, hue: 198, sat: 88, cct: 5600, gm: 0 },
+            { on: true, mode: 'HSI', intensity: 75, hue: 28, sat: 90, cct: 3200, gm: 0 },
+            { on: true, mode: 'CCT', intensity: 30, cct: 3200 },
+            { on: false, flashMode: 'M', group: 'A', powerIdx: 12, ttlEv: 0.0, modelOn: false, modelInt: 40 }
+          ]
+        },
+        {
+          id: 4, name: '人像闪光', desc: 'AD200 1/8 主闪 + 微弱常亮造型', masterDimmer: 80,
+          snapshot: [
+            { on: true, mode: 'CCT', intensity: 25, cct: 5600, gm: 0 },
+            { on: false, mode: 'CCT', intensity: 0, cct: 5600, gm: 0 },
+            { on: true, mode: 'CCT', intensity: 35, cct: 5600, gm: 0 },
+            { on: false, mode: 'CCT', intensity: 0, cct: 4500 },
+            { on: true, flashMode: 'M', group: 'A', powerIdx: 15, ttlEv: 0.0, modelOn: true, modelInt: 60 }
+          ]
+        },
+        {
+          id: 5, name: '全关待机', desc: '关闭全部 5 盏灯具输出', masterDimmer: 100,
+          snapshot: [
+            { on: false, mode: 'CCT', intensity: 0, cct: 5600, gm: 0 },
+            { on: false, mode: 'CCT', intensity: 0, cct: 5600, gm: 0 },
+            { on: false, mode: 'CCT', intensity: 0, cct: 3200, gm: 0 },
+            { on: false, mode: 'CCT', intensity: 0, cct: 4500 },
+            { on: false, flashMode: 'M', group: 'A', powerIdx: 13, ttlEv: 0.0, modelOn: false, modelInt: 0 }
+          ]
+        }
+      ];
+    }
+
+    let fixtures = createDefaultFixtures();
+    let scenes = createDefaultScenes();
+
+    let state = {
+      activeTab: 'control',
+      selectedFixtureId: 0,
+      blackout: false,
+      masterDimmer: 100,
+      activeSceneId: null,
+      brightness: 100,
+      sleepMode: '5m',
+      reconnecting: false
+    };
+
+    // =========================================================================
+    // 2. 颜色计算与辅助函数
+    // =========================================================================
+    function getEffectiveIntensity(f) {
+      if (f.type === 'flash') return f.powerIdx;
+      return Math.round((f.intensity * state.masterDimmer) / 100);
+    }
+
+    function cctToColor(cct) {
+      const t = Math.max(0, Math.min(1, (cct - 2700) / (6500 - 2700)));
+      let r, g, b;
+      if (t < 0.7) {
+        const k = t / 0.7;
+        r = Math.round(255 - k * 5);
+        g = Math.round(166 + k * 82);
+        b = Math.round(77 + k * 173);
+      } else {
+        const k = (t - 0.7) / 0.3;
+        r = Math.round(250 - k * 47);
+        g = Math.round(248 - k * 21);
+        b = Math.round(250 + k * 5);
+      }
+      return 'rgb(' + r + ',' + g + ',' + b + ')';
+    }
+
+    function getFixtureColor(f, ignoreBlackout) {
+      if ((!ignoreBlackout && state.blackout) || !f.on) {
+        return '#374151';
+      }
+      if (f.type === 'flash') {
+        return '#FF9500';
+      }
+      if (f.mode === 'HSI') {
+        return 'hsl(' + f.hue + ',' + Math.max(25, f.sat) + '%,55%)';
+      }
+      if (f.mode === 'FX') {
+        return '#A855F7';
+      }
+      return cctToColor(f.cct);
+    }
+
+    function getFixtureSummary(f) {
+      if (state.blackout) return 'BLACKOUT';
+      if (!f.on) return '已关闭';
+      if (f.type === 'flash') {
+        if (f.flashMode === 'M') {
+          const p = AD200_POWER_STEPS[f.powerIdx];
+          return 'M · ' + p.main + (p.sub ? ' ' + p.sub : '');
+        }
+        if (f.flashMode === 'TTL') {
+          const sign = f.ttlEv > 0 ? '+' : '';
+          return 'TTL · ' + sign + f.ttlEv.toFixed(1) + ' EV';
+        }
+        return 'Multi · ' + f.multiHz + 'Hz';
+      }
+      const eff = getEffectiveIntensity(f);
+      const intStr = state.masterDimmer < 100 ? (f.intensity + '%→' + eff + '%') : (f.intensity + '%');
+      if (f.mode === 'HSI') {
+        return intStr + ' · H' + f.hue + '°';
+      }
+      if (f.mode === 'FX') {
+        const fxObj = FX_LIST[f.fx];
+        return intStr + ' · ' + (fxObj ? fxObj.name : '特效');
+      }
+      return intStr + ' · ' + f.cct + 'K';
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('lcd-toast');
+      el.textContent = msg;
+      el.style.opacity = '1';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () {
+        el.style.opacity = '0';
+      }, 1700);
+    }
+
+    // =========================================================================
+    // 3. 模拟 ESP32 BLE 串口发包日志 (60ms 节流)
+    // =========================================================================
+    const throttleMap = new Map();
+
+    function appendBleLog(tag, message, colorHex) {
+      const list = document.getElementById('ble-log-list');
+      const now = new Date();
+      const ts = now.toTimeString().slice(0, 8) + '.' + String(now.getMilliseconds()).padStart(3, '0');
+      const row = document.createElement('div');
+      row.style.color = colorHex || '#9CA3AF';
+      row.textContent = '[' + ts + '] [' + tag + '] ' + message;
+      list.appendChild(row);
+      if (list.children.length > 80) {
+        list.removeChild(list.firstChild);
+      }
+      list.scrollTop = list.scrollHeight;
+    }
+
+    function emitBlePacket(fixture, actionDesc, throttleKey) {
+      const send = function () {
+        if (fixture.protocol === 'Mesh') {
+          const eff = getEffectiveIntensity(fixture);
+          const payload = fixture.mode === 'CCT'
+            ? ('OP:0x26 ADDR:' + fixture.addr + ' PWR:' + (fixture.on ? 1 : 0) + ' INT:' + eff + '% CCT:' + fixture.cct + 'K GM:' + fixture.gm)
+            : ('OP:0x26 ADDR:' + fixture.addr + ' PWR:' + (fixture.on ? 1 : 0) + ' MODE:' + fixture.mode + ' H:' + fixture.hue + ' S:' + fixture.sat + ' I:' + eff + '%');
+          appendBleLog('Amaran Mesh', fixture.name + ' -> ' + actionDesc + ' | ' + payload, '#60A5FA');
+        } else if (fixture.protocol === 'BLE') {
+          const eff = getEffectiveIntensity(fixture);
+          appendBleLog('BLE GATT', fixture.name + ' -> ' + actionDesc + ' | UUID:0xFFF1 PWR:' + (fixture.on ? 1 : 0) + ' INT:' + eff + '% CCT:' + fixture.cct + 'K', '#34D399');
+        } else if (fixture.protocol === '2.4G') {
+          const p = AD200_POWER_STEPS[fixture.powerIdx];
+          appendBleLog('Godox 2.4G', fixture.name + ' (Grp ' + fixture.group + ') -> ' + actionDesc + ' | Mode:' + fixture.flashMode + ' Pwr:' + p.main + p.sub + ' Mod:' + (fixture.modelOn ? fixture.modelInt + '%' : 'OFF'), '#FBBF24');
+        }
+      };
+
+      if (!throttleKey) {
+        send();
+        return;
+      }
+      const now = Date.now();
+      const last = throttleMap.get(throttleKey) || 0;
+      if (now - last >= 60) {
+        throttleMap.set(throttleKey, now);
+        send();
+      }
+    }
+
+    // =========================================================================
+    // 4. 通用 Pointer Events 触控滑块与推子绑定
+    // =========================================================================
+    function bindHorizontalSlider(el, min, max, step, onChange) {
+      if (!el) return;
+      const updateFromEvent = function (e) {
+        const rect = el.getBoundingClientRect();
+        let ratio = (e.clientX - rect.left) / rect.width;
+        ratio = Math.max(0, Math.min(1, ratio));
+        let val = min + ratio * (max - min);
+        val = Math.round(val / step) * step;
+        val = Math.max(min, Math.min(max, val));
+        onChange(val, (val - min) / (max - min));
+      };
+
+      el.addEventListener('pointerdown', function (e) {
+        e.preventDefault();
+        el.setPointerCapture(e.pointerId);
+        updateFromEvent(e);
+      });
+      el.addEventListener('pointermove', function (e) {
+        if (!el.hasPointerCapture(e.pointerId)) return;
+        updateFromEvent(e);
+      });
+      el.addEventListener('pointerup', function (e) {
+        if (el.hasPointerCapture(e.pointerId)) {
+          el.releasePointerCapture(e.pointerId);
+        }
+      });
+    }
+
+    function bindVerticalFader(el, min, max, step, onChange) {
+      if (!el) return;
+      const updateFromEvent = function (e) {
+        const rect = el.getBoundingClientRect();
+        let ratio = 1 - (e.clientY - rect.top) / rect.height;
+        ratio = Math.max(0, Math.min(1, ratio));
+        let val = min + ratio * (max - min);
+        val = Math.round(val / step) * step;
+        val = Math.max(min, Math.min(max, val));
+        onChange(val, (val - min) / (max - min));
+      };
+
+      el.addEventListener('pointerdown', function (e) {
+        e.preventDefault();
+        el.setPointerCapture(e.pointerId);
+        updateFromEvent(e);
+      });
+      el.addEventListener('pointermove', function (e) {
+        if (!el.hasPointerCapture(e.pointerId)) return;
+        updateFromEvent(e);
+      });
+      el.addEventListener('pointerup', function (e) {
+        if (el.hasPointerCapture(e.pointerId)) {
+          el.releasePointerCapture(e.pointerId);
+        }
+      });
+    }
+
+    // =========================================================================
+    // 5. 顶栏状态更新与主路由渲染
+    // =========================================================================
+    function updateHeaderUI() {
+      document.querySelectorAll('.nav-tab').forEach(function (btn) {
+        if (btn.dataset.tab === state.activeTab) {
+          btn.classList.add('active');
+        } else {
+          btn.classList.remove('active');
+        }
+      });
+
+      const badge = document.getElementById('master-badge');
+      if (state.masterDimmer < 100) {
+        badge.classList.add('show');
+        badge.textContent = 'M:' + state.masterDimmer + '%';
+      } else {
+        badge.classList.remove('show');
+      }
+
+      const boBtn = document.getElementById('btn-blackout');
+      const vp = document.getElementById('lcd-viewport');
+      if (state.blackout) {
+        boBtn.classList.add('active');
+        vp.classList.add('blackout-active');
+      } else {
+        boBtn.classList.remove('active');
+        vp.classList.remove('blackout-active');
+      }
+
+      vp.style.filter = 'brightness(' + (0.35 + (state.brightness / 100) * 0.65) + ')';
+    }
+
+    function renderScreen() {
+      updateHeaderUI();
+      const container = document.getElementById('screen-content');
+      if (state.activeTab === 'control') {
+        renderControlPage(container);
+      } else if (state.activeTab === 'mixer') {
+        renderMixerPage(container);
+      } else if (state.activeTab === 'scenes') {
+        renderScenesPage(container);
+      } else if (state.activeTab === 'settings') {
+        renderSettingsPage(container);
+      }
+    }
+
+    // =========================================================================
+    // 6. 页面 1：控灯主界面 (左侧 240×436 + 右侧 560×436)
+    // =========================================================================
+    function renderControlPage(container) {
+      const selected = fixtures.find(function (x) { return x.id === state.selectedFixtureId; }) || fixtures[0];
+
+      const listHtml = fixtures.map(function (f) {
+        const isSel = f.id === selected.id;
+        const barColor = getFixtureColor(f, false);
+        const pwrOn = f.on && !state.blackout;
+        return '' +
+          '<div class="fixture-card' + (isSel ? ' selected' : '') + '" data-fid="' + f.id + '">' +
+            '<div class="fixture-bar" id="card-bar-' + f.id + '" style="background:' + barColor + ';"></div>' +
+            '<div class="fixture-info">' +
+              '<div class="fixture-name-row">' +
+                '<span class="fixture-name">' + f.name + '</span>' +
+                '<span class="proto-tag">' + f.protocol + '</span>' +
+              '</div>' +
+              '<div class="fixture-meta tabular" id="card-meta-' + f.id + '">' + getFixtureSummary(f) + '</div>' +
+            '</div>' +
+            '<button class="card-pwr-btn' + (pwrOn ? ' on' : '') + '" data-pwr-id="' + f.id + '" title="开关">' +
+              '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">' +
+                '<path d="M12 2v10"></path>' +
+                '<path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>' +
+              '</svg>' +
+            '</button>' +
+          '</div>';
+      }).join('');
+
+      const rightHtml = selected.type === 'flash'
+        ? buildFlashPanelHtml(selected)
+        : buildConstantPanelHtml(selected);
+
+      container.innerHTML = '' +
+        '<div class="control-layout">' +
+          '<aside class="fixture-list scroll-y">' + listHtml + '</aside>' +
+          '<section class="control-panel">' + rightHtml + '</section>' +
+        '</div>';
+
+      // 绑定左侧卡片切换与独立电源键
+      container.querySelectorAll('.fixture-card').forEach(function (card) {
+        card.addEventListener('click', function (e) {
+          if (e.target.closest('.card-pwr-btn')) return;
+          state.selectedFixtureId = Number(card.dataset.fid);
+          renderControlPage(container);
+        });
+      });
+
+      container.querySelectorAll('.card-pwr-btn').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          const f = fixtures.find(function (x) { return x.id === Number(btn.dataset.pwrId); });
+          f.on = !f.on;
+          emitBlePacket(f, f.on ? '开启电源' : '关闭电源');
+          renderControlPage(container);
+        });
+      });
+
+      // 绑定右侧面板交互
+      if (selected.type === 'flash') {
+        bindFlashPanelEvents(container, selected);
+      } else {
+        bindConstantPanelEvents(container, selected);
+      }
+    }
+
+    function syncCardPreview(f) {
+      const bar = document.getElementById('card-bar-' + f.id);
+      const meta = document.getElementById('card-meta-' + f.id);
+      if (bar) bar.style.background = getFixtureColor(f, false);
+      if (meta) meta.textContent = getFixtureSummary(f);
+    }
+
+    // --- 常亮灯右侧面板 HTML ---
+    function buildConstantPanelHtml(f) {
+      const isBiColor = f.type === 'bi_color';
+      const pwrOn = f.on && !state.blackout;
+      const eff = getEffectiveIntensity(f);
+      const intDisplay = state.masterDimmer < 100
+        ? (f.intensity + '% <span style="font-size:12px; color:#FF9500; font-weight:700;">(实出 ' + eff + '%)</span>')
+        : (f.intensity + '%');
+
+      let bodyHtml = '';
+
+      if (f.mode === 'CCT') {
+        const cctPct = ((f.cct - 2700) / (6500 - 2700)) * 100;
+        const gmPct = ((f.gm + 100) / 200) * 100;
+        const gmText = f.gm === 0 ? '0 (中性)' : (f.gm > 0 ? ('+' + f.gm + ' G') : (f.gm + ' M'));
+
+        bodyHtml = '' +
+          '<div class="slider-block">' +
+            '<div class="slider-label-row"><span>亮度 Intensity</span><span class="slider-value tabular" id="val-int">' + intDisplay + '</span></div>' +
+            '<div class="touch-slider-h" id="sl-int">' +
+              '<div class="fill" id="fill-int" style="width:' + f.intensity + '%; background:rgba(255,149,0,0.35); border-right:3px solid #FF9500;"></div>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="slider-block">' +
+            '<div class="slider-label-row"><span>色温 CCT (2700K - 6500K)</span><span class="slider-value tabular" id="val-cct">' + f.cct + 'K</span></div>' +
+            '<div class="touch-slider-h" id="sl-cct" style="background:linear-gradient(90deg, #FF9933 0%, #FFE4B5 45%, #F4F8FF 75%, #B8DCFF 100%);">' +
+              '<div class="thumb-line" id="thumb-cct" style="left:' + cctPct + '%;"></div>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="preset-row">' +
+            [2700, 3200, 4500, 5600, 6500].map(function (k) {
+              return '<button class="preset-btn tabular' + (f.cct === k ? ' active' : '') + '" data-cct="' + k + '">' + k + 'K</button>';
+            }).join('') +
+          '</div>' +
+
+          (!isBiColor ? (
+            '<div class="slider-block">' +
+              '<div class="slider-label-row"><span>绿 / 洋红偏移 (G/M)</span><span class="slider-value tabular" id="val-gm">' + gmText + '</span></div>' +
+              '<div class="touch-slider-h" id="sl-gm" style="height:44px; background:linear-gradient(90deg, rgba(217,70,239,0.45) 0%, #1A1D24 50%, rgba(34,197,94,0.45) 100%);">' +
+                '<div style="position:absolute; left:50%; top:0; bottom:0; width:1px; background:rgba(255,255,255,0.25);"></div>' +
+                '<div class="thumb-line" id="thumb-gm" style="left:' + gmPct + '%;"></div>' +
+              '</div>' +
+            '</div>'
+          ) : (
+            '<div style="height:44px; display:flex; align-items:center; justify-content:center; border-radius:10px; background:#14171D; border:1px dashed #2C313C; color:#6B7280; font-size:12px;">双色温灯具 (MB100Bi) · 已自动隐藏 HSI 与 G/M 控制项</div>'
+          ));
+      } else if (f.mode === 'HSI') {
+        const huePct = (f.hue / 360) * 100;
+        bodyHtml = '' +
+          '<div class="slider-block">' +
+            '<div class="slider-label-row"><span>色相 Hue (0° - 360°)</span><span class="slider-value tabular" id="val-hue">' + f.hue + '°</span></div>' +
+            '<div class="touch-slider-h" id="sl-hue" style="background:linear-gradient(90deg, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%);">' +
+              '<div class="thumb-line" id="thumb-hue" style="left:' + huePct + '%;"></div>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="slider-block">' +
+            '<div class="slider-label-row"><span>饱和度 Saturation</span><span class="slider-value tabular" id="val-sat">' + f.sat + '%</span></div>' +
+            '<div class="touch-slider-h" id="sl-sat">' +
+              '<div class="fill" id="fill-sat" style="width:' + f.sat + '%; background:hsl(' + f.hue + ',85%,50%); opacity:0.65; border-right:3px solid #FFFFFF;"></div>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="slider-block">' +
+            '<div class="slider-label-row"><span>亮度 Intensity</span><span class="slider-value tabular" id="val-int">' + intDisplay + '</span></div>' +
+            '<div class="touch-slider-h" id="sl-int">' +
+              '<div class="fill" id="fill-int" style="width:' + f.intensity + '%; background:rgba(255,149,0,0.35); border-right:3px solid #FF9500;"></div>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="gel-row">' +
+            GEL_SWATCHES.map(function (g, idx) {
+              return '<button class="gel-btn" data-gel="' + idx + '" style="background:' + g.hex + ';">' + g.name + '</button>';
+            }).join('') +
+          '</div>';
+      } else {
+        const spdPct = ((f.fxSpeed - 1) / 9) * 100;
+        bodyHtml = '' +
+          '<div class="fx-grid">' +
+            FX_LIST.map(function (fx) {
+              return '<button class="fx-card' + (f.fx === fx.id ? ' active' : '') + '" data-fx="' + fx.id + '">' +
+                '<span style="font-size:22px;">' + fx.icon + '</span>' +
+                '<span>' + fx.name + '</span>' +
+              '</button>';
+            }).join('') +
+          '</div>' +
+          '<div class="slider-block">' +
+            '<div class="slider-label-row"><span>特效频率 / 速度 (1 - 10)</span><span class="slider-value tabular" id="val-fxspd">Lv.' + f.fxSpeed + '</span></div>' +
+            '<div class="touch-slider-h" id="sl-fxspd">' +
+              '<div class="fill" id="fill-fxspd" style="width:' + spdPct + '%; background:rgba(168,85,247,0.4); border-right:3px solid #A855F7;"></div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="slider-block">' +
+            '<div class="slider-label-row"><span>亮度 Intensity</span><span class="slider-value tabular" id="val-int">' + intDisplay + '</span></div>' +
+            '<div class="touch-slider-h" id="sl-int" style="height:44px;">' +
+              '<div class="fill" id="fill-int" style="width:' + f.intensity + '%; background:rgba(255,149,0,0.35); border-right:3px solid #FF9500;"></div>' +
+            '</div>' +
+          '</div>';
+      }
+
+      return '' +
+        '<div class="panel-header">' +
+          '<div class="mode-group">' +
+            '<button class="mode-btn' + (f.mode === 'CCT' ? ' active' : '') + '" data-mode="CCT">CCT</button>' +
+            (!isBiColor ? '<button class="mode-btn' + (f.mode === 'HSI' ? ' active' : '') + '" data-mode="HSI">HSI</button>' : '') +
+            '<button class="mode-btn' + (f.mode === 'FX' ? ' active' : '') + '" data-mode="FX">FX</button>' +
+          '</div>' +
+          '<button class="big-pwr-btn' + (pwrOn ? ' on' : '') + '" id="btn-panel-pwr">' +
+            '<span>●</span><span>' + (pwrOn ? '输出开启' : '输出关闭') + '</span>' +
+          '</button>' +
+        '</div>' +
+        '<div class="panel-body">' + bodyHtml + '</div>';
+    }
+
+    function bindConstantPanelEvents(container, f) {
+      container.querySelectorAll('.mode-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          f.mode = btn.dataset.mode;
+          emitBlePacket(f, '切换模式 -> ' + f.mode);
+          renderControlPage(container);
+        });
+      });
+
+      const pwrBtn = container.querySelector('#btn-panel-pwr');
+      if (pwrBtn) {
+        pwrBtn.addEventListener('click', function () {
+          f.on = !f.on;
+          emitBlePacket(f, f.on ? '开启电源' : '关闭电源');
+          renderControlPage(container);
+        });
+      }
+
+      bindHorizontalSlider(container.querySelector('#sl-int'), 0, 100, 1, function (val) {
+        f.intensity = val;
+        const eff = getEffectiveIntensity(f);
+        const valEl = container.querySelector('#val-int');
+        if (valEl) {
+          valEl.innerHTML = state.masterDimmer < 100
+            ? (val + '% <span style="font-size:12px; color:#FF9500; font-weight:700;">(实出 ' + eff + '%)</span>')
+            : (val + '%');
+        }
+        const fill = container.querySelector('#fill-int');
+        if (fill) fill.style.width = val + '%';
+        syncCardPreview(f);
+        emitBlePacket(f, '亮度 ' + val + '%', 'int-' + f.id);
+      });
+
+      bindHorizontalSlider(container.querySelector('#sl-cct'), 2700, 6500, 100, function (val, ratio) {
+        f.cct = val;
+        container.querySelector('#val-cct').textContent = val + 'K';
+        container.querySelector('#thumb-cct').style.left = (ratio * 100) + '%';
+        container.querySelectorAll('.preset-btn').forEach(function (b) {
+          b.classList.toggle('active', Number(b.dataset.cct) === val);
+        });
+        syncCardPreview(f);
+        emitBlePacket(f, '色温 ' + val + 'K', 'cct-' + f.id);
+      });
+
+      container.querySelectorAll('.preset-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          f.cct = Number(btn.dataset.cct);
+          emitBlePacket(f, '快捷色温 ' + f.cct + 'K');
+          renderControlPage(container);
+        });
+      });
+
+      bindHorizontalSlider(container.querySelector('#sl-gm'), -100, 100, 5, function (val, ratio) {
+        f.gm = val;
+        const txt = val === 0 ? '0 (中性)' : (val > 0 ? ('+' + val + ' G') : (val + ' M'));
+        container.querySelector('#val-gm').textContent = txt;
+        container.querySelector('#thumb-gm').style.left = (ratio * 100) + '%';
+        emitBlePacket(f, 'G/M ' + txt, 'gm-' + f.id);
+      });
+
+      bindHorizontalSlider(container.querySelector('#sl-hue'), 0, 360, 1, function (val, ratio) {
+        f.hue = val;
+        container.querySelector('#val-hue').textContent = val + '°';
+        container.querySelector('#thumb-hue').style.left = (ratio * 100) + '%';
+        const satFill = container.querySelector('#fill-sat');
+        if (satFill) satFill.style.background = 'hsl(' + val + ',85%,50%)';
+        syncCardPreview(f);
+        emitBlePacket(f, '色相 ' + val + '°', 'hue-' + f.id);
+      });
+
+      bindHorizontalSlider(container.querySelector('#sl-sat'), 0, 100, 1, function (val) {
+        f.sat = val;
+        container.querySelector('#val-sat').textContent = val + '%';
+        container.querySelector('#fill-sat').style.width = val + '%';
+        syncCardPreview(f);
+        emitBlePacket(f, '饱和度 ' + val + '%', 'sat-' + f.id);
+      });
+
+      container.querySelectorAll('.gel-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const g = GEL_SWATCHES[Number(btn.dataset.gel)];
+          f.hue = g.hue;
+          f.sat = g.sat;
+          emitBlePacket(f, '快捷色纸 ' + g.name);
+          renderControlPage(container);
+        });
+      });
+
+      container.querySelectorAll('.fx-card').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          f.fx = Number(btn.dataset.fx);
+          emitBlePacket(f, '切换特效 -> ' + FX_LIST[f.fx].name);
+          renderControlPage(container);
+        });
+      });
+
+      bindHorizontalSlider(container.querySelector('#sl-fxspd'), 1, 10, 1, function (val, ratio) {
+        f.fxSpeed = val;
+        container.querySelector('#val-fxspd').textContent = 'Lv.' + val;
+        container.querySelector('#fill-fxspd').style.width = (ratio * 100) + '%';
+        emitBlePacket(f, '特效速度 Lv.' + val, 'fxspd-' + f.id);
+      });
+    }
+
+    // --- 神牛 AD200 闪光灯右侧面板 HTML ---
+    function buildFlashPanelHtml(f) {
+      let mainText = '';
+      let subText = '';
+      let hintText = '';
+
+      if (f.flashMode === 'M') {
+        const p = AD200_POWER_STEPS[f.powerIdx];
+        mainText = p.main;
+        subText = p.sub || '整档';
+        hintText = '手动功率 (1/256 ~ 1/1 · 1/3 档步进)';
+      } else if (f.flashMode === 'TTL') {
+        const sign = f.ttlEv > 0 ? '+' : '';
+        mainText = sign + f.ttlEv.toFixed(1);
+        subText = 'EV 曝光补偿';
+        hintText = 'TTL 自动测光补偿 (-3.0 ~ +3.0 EV)';
+      } else {
+        mainText = f.multiHz + ' Hz';
+        subText = f.multiTimes + ' 次频闪';
+        hintText = 'Multi 频闪模式 (点击 +/- 调节频率)';
+      }
+
+      return '' +
+        '<div class="panel-header">' +
+          '<div class="mode-group">' +
+            ['M', 'TTL', 'Multi'].map(function (m) {
+              return '<button class="mode-btn' + (f.flashMode === m ? ' active' : '') + '" data-fmode="' + m + '">' + m + '</button>';
+            }).join('') +
+          '</div>' +
+          '<div class="group-pills">' +
+            ['A', 'B', 'C', 'D'].map(function (g) {
+              return '<button class="group-btn' + (f.group === g ? ' active' : '') + '" data-grp="' + g + '">' + g + '</button>';
+            }).join('') +
+          '</div>' +
+        '</div>' +
+        '<div class="panel-body">' +
+          '<div class="flash-power-box">' +
+            '<button class="step-btn" id="btn-flash-minus">−</button>' +
+            '<div class="flash-readout tabular">' +
+              '<div class="flash-main-val" id="flash-main-val">' + mainText + '</div>' +
+              '<div class="flash-sub-val" id="flash-sub-val">' + subText + '</div>' +
+              '<div class="flash-hint">' + hintText + '</div>' +
+            '</div>' +
+            '<button class="step-btn" id="btn-flash-plus">+</button>' +
+          '</div>' +
+
+          '<div class="flash-bottom-row">' +
+            '<div class="model-box">' +
+              '<div style="display:flex; align-items:center; justify-content:space-between;">' +
+                '<span style="font-size:13px; font-weight:700; color:#FFFFFF;">LED 造型灯</span>' +
+                '<button id="btn-model-pwr" style="padding:4px 10px; border-radius:6px; font-size:12px; font-weight:700; border:1px solid ' + (f.modelOn ? '#22C55E' : '#2C313C') + '; background:' + (f.modelOn ? '#162B1E' : '#14171D') + '; color:' + (f.modelOn ? '#22C55E' : '#9CA3AF') + ';">' + (f.modelOn ? '开启' : '关闭') + '</button>' +
+              '</div>' +
+              '<div class="touch-slider-h" id="sl-model-int" style="height:40px;">' +
+                '<div class="fill" id="fill-model-int" style="width:' + f.modelInt + '%; background:rgba(255,149,0,0.38); border-right:3px solid #FF9500;"></div>' +
+                '<div id="val-model-int" class="tabular" style="position:absolute; right:10px; top:50%; transform:translateY(-50%); font-size:13px; font-weight:800; color:#FFFFFF; pointer-events:none;">' + f.modelInt + '%</div>' +
+              '</div>' +
+            '</div>' +
+
+            '<button class="btn-test-flash" id="btn-test-flash">' +
+              '<span style="font-size:22px;">⚡ TEST</span>' +
+              '<span style="font-size:12px; font-weight:700;">引闪测试 (Grp ' + f.group + ')</span>' +
+            '</button>' +
+          '</div>' +
+        '</div>';
+    }
+
+    function bindFlashPanelEvents(container, f) {
+      container.querySelectorAll('[data-fmode]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          f.flashMode = btn.dataset.fmode;
+          emitBlePacket(f, '闪光模式 -> ' + f.flashMode);
+          renderControlPage(container);
+        });
+      });
+
+      container.querySelectorAll('[data-grp]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          f.group = btn.dataset.grp;
+          emitBlePacket(f, '切换分组 -> ' + f.group);
+          renderControlPage(container);
+        });
+      });
+
+      const stepAdjust = function (delta) {
+        if (f.flashMode === 'M') {
+          f.powerIdx = Math.max(0, Math.min(AD200_POWER_STEPS.length - 1, f.powerIdx + delta));
+          const p = AD200_POWER_STEPS[f.powerIdx];
+          emitBlePacket(f, '功率步进 -> ' + p.main + p.sub);
+        } else if (f.flashMode === 'TTL') {
+          f.ttlEv = Math.max(-3.0, Math.min(3.0, Math.round((f.ttlEv + delta * 0.3) * 10) / 10));
+          emitBlePacket(f, 'TTL 补偿 -> ' + f.ttlEv.toFixed(1) + ' EV');
+        } else {
+          f.multiHz = Math.max(1, Math.min(20, f.multiHz + delta));
+          emitBlePacket(f, '频闪频率 -> ' + f.multiHz + ' Hz');
+        }
+        renderControlPage(container);
+      };
+
+      container.querySelector('#btn-flash-minus').addEventListener('click', function () { stepAdjust(-1); });
+      container.querySelector('#btn-flash-plus').addEventListener('click', function () { stepAdjust(1); });
+
+      container.querySelector('#btn-model-pwr').addEventListener('click', function () {
+        f.modelOn = !f.modelOn;
+        emitBlePacket(f, f.modelOn ? '开启造型灯' : '关闭造型灯');
+        renderControlPage(container);
+      });
+
+      bindHorizontalSlider(container.querySelector('#sl-model-int'), 0, 100, 5, function (val) {
+        f.modelInt = val;
+        if (val > 0 && !f.modelOn) f.modelOn = true;
+        container.querySelector('#fill-model-int').style.width = val + '%';
+        container.querySelector('#val-model-int').textContent = val + '%';
+        emitBlePacket(f, '造型灯亮度 ' + val + '%', 'model-' + f.id);
+      });
+
+      container.querySelector('#btn-test-flash').addEventListener('click', function () {
+        const overlay = document.getElementById('flash-overlay');
+        overlay.classList.remove('firing');
+        void overlay.offsetWidth;
+        overlay.classList.add('firing');
+        emitBlePacket(f, '>>> 触发 TEST 引闪测试 <<<');
+        showToast('已触发 AD200 (Grp ' + f.group + ') 引闪');
+      });
+    }
+
+    // =========================================================================
+    // 7. 页面 2：推子台 (5 路单灯推子 + 竖线 + 最右侧总控 MASTER 推子)
+    // =========================================================================
+    function renderMixerPage(container) {
+      const isMasterScaled = state.masterDimmer < 100;
+
+      const channelsHtml = fixtures.map(function (f) {
+        const isFlash = f.type === 'flash';
+        const ratio = isFlash
+          ? (f.powerIdx / (AD200_POWER_STEPS.length - 1)) * 100
+          : f.intensity;
+        const effInt = isFlash ? null : getEffectiveIntensity(f);
+        const valText = isFlash ? AD200_POWER_STEPS[f.powerIdx].main : (f.intensity + '%');
+        const subText = isFlash
+          ? '闪光独立'
+          : (isMasterScaled ? ('实出 ' + effInt + '%') : (f.mode === 'CCT' ? (f.cct + 'K') : f.mode));
+        const dotColor = getFixtureColor(f, false);
+        const pwrActive = f.on && !state.blackout;
+
+        return '' +
+          '<div class="mixer-strip">' +
+            '<div style="width:100%; text-align:center;">' +
+              '<div style="display:flex; align-items:center; justify-content:center; gap:5px;">' +
+                '<span style="width:8px; height:8px; border-radius:50%; flex-shrink:0; background:' + dotColor + ';"></span>' +
+                '<span style="font-size:12px; font-weight:700; color:#FFFFFF; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + f.name + '</span>' +
+              '</div>' +
+              '<div id="mix-val-' + f.id + '" class="tabular" style="font-size:17px; font-weight:800; color:#FFFFFF; margin-top:4px;">' + valText + '</div>' +
+              '<div id="mix-sub-' + f.id + '" class="tabular" style="font-size:11px; margin-top:2px; color:' + (!isFlash && isMasterScaled ? '#FF9500' : '#9CA3AF') + '; font-weight:' + (!isFlash && isMasterScaled ? '700' : '400') + ';">' + subText + '</div>' +
+            '</div>' +
+
+            '<div class="mix-fader touch-fader-v" data-mix-id="' + f.id + '">' +
+              '<div id="mix-fill-' + f.id + '" class="fill-v" style="height:' + ratio + '%; background:' + (isFlash ? 'rgba(255,149,0,0.32)' : 'rgba(255,255,255,0.10)') + ';"></div>' +
+              (!isFlash
+                ? ('<div id="mix-eff-' + f.id + '" class="fill-eff-v" style="height:' + effInt + '%; background:' + dotColor + '; opacity:0.58; border-top:2px solid ' + dotColor + ';"></div>')
+                : ('<div class="fill-eff-v" style="height:' + ratio + '%; border-top:2px solid #FF9500;"></div>')) +
+              '<div id="mix-cap-' + f.id + '" class="cap-v" style="bottom:' + ratio + '%;"></div>' +
+            '</div>' +
+
+            '<button class="mix-btn' + (pwrActive ? ' on' : '') + '" data-mix-pwr="' + f.id + '">' + (pwrActive ? 'ON' : 'MUTE') + '</button>' +
+          '</div>';
+      }).join('');
+
+      container.innerHTML = '' +
+        '<div class="mixer-layout">' +
+          '<div class="mixer-channels">' + channelsHtml + '</div>' +
+          '<div class="mixer-divider"></div>' +
+          '<div class="mixer-master">' +
+            '<div style="width:100%; text-align:center;">' +
+              '<div style="font-size:11px; font-weight:900; letter-spacing:1px; color:#FF9500;">MASTER 总控</div>' +
+              '<div id="mix-master-val" class="tabular" style="font-size:21px; font-weight:900; color:#FFFFFF; margin-top:3px;">' + state.masterDimmer + '%</div>' +
+              '<div style="font-size:10px; color:#D1D5DB; margin-top:2px;">常亮灯等比缩放</div>' +
+            '</div>' +
+            '<div id="mix-master-fader" class="touch-fader-v" style="border-color:rgba(255,149,0,0.6);">' +
+              '<div id="mix-master-fill" class="fill-v" style="height:' + state.masterDimmer + '%; background:linear-gradient(180deg, rgba(255,149,0,0.68) 0%, rgba(255,149,0,0.22) 100%); border-top:2px solid #FF9500;"></div>' +
+              '<div id="mix-master-cap" class="cap-v" style="bottom:' + state.masterDimmer + '%; background:#FF9500; border-color:#FFF7ED;"></div>' +
+            '</div>' +
+            '<button id="btn-master-reset" class="mix-btn' + (state.masterDimmer < 100 ? ' reset-active' : '') + '">100% 复位</button>' +
+          '</div>' +
+        '</div>';
+
+      const syncAllChannelEffUI = function () {
+        const scaled = state.masterDimmer < 100;
+        fixtures.forEach(function (f) {
+          if (f.type === 'flash') return;
+          const eff = getEffectiveIntensity(f);
+          const subEl = container.querySelector('#mix-sub-' + f.id);
+          const effEl = container.querySelector('#mix-eff-' + f.id);
+          if (subEl) {
+            subEl.textContent = scaled ? ('实出 ' + eff + '%') : (f.mode === 'CCT' ? (f.cct + 'K') : f.mode);
+            subEl.style.color = scaled ? '#FF9500' : '#9CA3AF';
+            subEl.style.fontWeight = scaled ? '700' : '400';
+          }
+          if (effEl) {
+            effEl.style.height = eff + '%';
+          }
+        });
+      };
+
+      // 绑定 5 路单灯推子
+      container.querySelectorAll('.mix-fader').forEach(function (el) {
+        const f = fixtures.find(function (x) { return x.id === Number(el.dataset.mixId); });
+        const isFlash = f.type === 'flash';
+        const maxVal = isFlash ? (AD200_POWER_STEPS.length - 1) : 100;
+
+        bindVerticalFader(el, 0, maxVal, 1, function (val, ratio) {
+          const pct = ratio * 100;
+          if (isFlash) {
+            f.powerIdx = val;
+            const p = AD200_POWER_STEPS[val];
+            container.querySelector('#mix-val-' + f.id).textContent = p.main;
+            emitBlePacket(f, '推子台功率 ' + p.main + p.sub, 'mix-' + f.id);
+          } else {
+            f.intensity = val;
+            const eff = getEffectiveIntensity(f);
+            container.querySelector('#mix-val-' + f.id).textContent = val + '%';
+            if (state.masterDimmer < 100) {
+              container.querySelector('#mix-sub-' + f.id).textContent = '实出 ' + eff + '%';
+            }
+            const effEl = container.querySelector('#mix-eff-' + f.id);
+            if (effEl) effEl.style.height = eff + '%';
+            emitBlePacket(f, '推子台亮度 ' + val + '% (实出 ' + eff + '%)', 'mix-' + f.id);
+          }
+          container.querySelector('#mix-fill-' + f.id).style.height = pct + '%';
+          container.querySelector('#mix-cap-' + f.id).style.bottom = pct + '%';
+        });
+      });
+
+      // 绑定单灯电源键
+      container.querySelectorAll('[data-mix-pwr]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const f = fixtures.find(function (x) { return x.id === Number(btn.dataset.mixPwr); });
+          f.on = !f.on;
+          emitBlePacket(f, f.on ? '推子台开启' : '推子台静音');
+          renderMixerPage(container);
+        });
+      });
+
+      // 绑定总控 MASTER 推子
+      bindVerticalFader(container.querySelector('#mix-master-fader'), 0, 100, 1, function (val) {
+        state.masterDimmer = val;
+        container.querySelector('#mix-master-val').textContent = val + '%';
+        container.querySelector('#mix-master-fill').style.height = val + '%';
+        container.querySelector('#mix-master-cap').style.bottom = val + '%';
+
+        const resetBtn = container.querySelector('#btn-master-reset');
+        resetBtn.classList.toggle('reset-active', val < 100);
+
+        updateHeaderUI();
+        syncAllChannelEffUI();
+
+        const now = Date.now();
+        const last = throttleMap.get('grand-master') || 0;
+        if (now - last >= 60) {
+          throttleMap.set('grand-master', now);
+          const summary = fixtures
+            .filter(function (f) { return f.type !== 'flash'; })
+            .map(function (f) { return f.name.split(' ')[0] + ':' + getEffectiveIntensity(f) + '%'; })
+            .join(' ');
+          appendBleLog('MASTER SYNC', 'Grand Master -> ' + val + '% | 同步: ' + summary, '#FF9500');
+        }
+      });
+
+      // 绑定 100% 复位按钮
+      container.querySelector('#btn-master-reset').addEventListener('click', function () {
+        if (state.masterDimmer === 100) return;
+        state.masterDimmer = 100;
+        appendBleLog('MASTER SYNC', 'Grand Master 一键复位至 100%', '#22C55E');
+        showToast('总推子已复位至 100%');
+        updateHeaderUI();
+        renderMixerPage(container);
+      });
+    }
+
+    // =========================================================================
+    // 8. 页面 3：场景预设 (3×2 网格，单击应用，长按 1.2 秒覆盖保存)
+    // =========================================================================
+    function renderScenesPage(container) {
+      const cardsHtml = scenes.map(function (sc) {
+        const isActive = state.activeSceneId === sc.id;
+        const dotsHtml = sc.snapshot.map(function (snap, idx) {
+          const mock = Object.assign({}, fixtures[idx], snap);
+          return '<span style="width:14px; height:14px; border-radius:50%; border:1px solid #0D0E12; background:' + getFixtureColor(mock, true) + ';"></span>';
+        }).join('');
+
+        return '' +
+          '<div class="scene-card' + (isActive ? ' active' : '') + '" data-scene-id="' + sc.id + '">' +
+            '<div>' +
+              '<div style="display:flex; align-items:center; justify-content:space-between;">' +
+                '<span style="font-size:17px; font-weight:800; color:#FFFFFF;">' + sc.name + '</span>' +
+                (isActive ? '<span style="font-size:11px; font-weight:800; padding:2px 8px; border-radius:5px; background:#FF9500; color:#0D0E12;">当前</span>' : '') +
+              '</div>' +
+              '<div style="font-size:12px; color:#9CA3AF; margin-top:4px;">' + sc.desc + '</div>' +
+            '</div>' +
+            '<div style="display:flex; align-items:center; justify-content:space-between; padding-top:10px; border-top:1px solid #2C313C;">' +
+              '<div style="display:flex; gap:6px;">' + dotsHtml + '</div>' +
+              '<span style="font-size:11px; color:#6B7280;">长按 1.2s 保存</span>' +
+            '</div>' +
+            '<div class="scene-progress"></div>' +
+          '</div>';
+      }).join('');
+
+      container.innerHTML = '' +
+        '<div class="scenes-layout">' +
+          '<div class="scenes-grid">' + cardsHtml + '</div>' +
+          '<div style="text-align:center; font-size:12px; color:#6B7280; margin-top:10px;">单击卡片一键应用 5 盏灯参数与总推子比例 · 长按 1.2 秒覆盖保存当前布光</div>' +
+        '</div>';
+
+      container.querySelectorAll('.scene-card').forEach(function (card) {
+        const sceneId = Number(card.dataset.sceneId);
+        const progressEl = card.querySelector('.scene-progress');
+        let pressTimer = null;
+        let savedByLongPress = false;
+
+        const cancelPress = function () {
+          if (pressTimer) {
+            clearTimeout(pressTimer);
+            pressTimer = null;
+          }
+          progressEl.style.transition = 'none';
+          progressEl.style.width = '0%';
+        };
+
+        card.addEventListener('pointerdown', function () {
+          savedByLongPress = false;
+          progressEl.style.transition = 'width 1.2s linear';
+          progressEl.style.width = '100%';
+
+          pressTimer = setTimeout(function () {
+            savedByLongPress = true;
+            pressTimer = null;
+            const sc = scenes.find(function (s) { return s.id === sceneId; });
+            sc.masterDimmer = state.masterDimmer;
+            sc.snapshot = fixtures.map(function (f) {
+              return {
+                on: f.on, mode: f.mode, intensity: f.intensity, cct: f.cct, gm: f.gm,
+                hue: f.hue, sat: f.sat, fx: f.fx, fxSpeed: f.fxSpeed,
+                flashMode: f.flashMode, group: f.group, powerIdx: f.powerIdx,
+                ttlEv: f.ttlEv, modelOn: f.modelOn, modelInt: f.modelInt
+              };
+            });
+            state.activeSceneId = sceneId;
+            appendBleLog('NVS Flash', '已将当前 5 盏灯状态(含 Master ' + state.masterDimmer + '%)覆写保存至 [' + sc.name + ']', '#FF9500');
+            showToast('已保存当前灯光至：' + sc.name);
+            renderScenesPage(container);
+          }, 1200);
+        });
+
+        card.addEventListener('pointerup', function () {
+          if (!savedByLongPress && pressTimer) {
+            cancelPress();
+            const sc = scenes.find(function (s) { return s.id === sceneId; });
+            sc.snapshot.forEach(function (snap, idx) {
+              Object.assign(fixtures[idx], snap);
+            });
+            state.masterDimmer = typeof sc.masterDimmer === 'number' ? sc.masterDimmer : 100;
+            state.activeSceneId = sceneId;
+            state.blackout = false;
+            appendBleLog('Scene Sync', '一键应用场景 [' + sc.name + '] (Master:' + state.masterDimmer + '%) -> 同步 5 台设备', '#22C55E');
+            showToast('已应用场景：' + sc.name);
+            renderScreen();
+          } else {
+            cancelPress();
+          }
+        });
+
+        card.addEventListener('pointerleave', cancelPress);
+        card.addEventListener('pointercancel', cancelPress);
+      });
+    }
+
+    // =========================================================================
+    // 9. 页面 4：系统设置
+    // =========================================================================
+    function renderSettingsPage(container) {
+      const brightPct = ((state.brightness - 10) / 90) * 100;
+      const nodesHtml = fixtures.map(function (f) {
+        return '' +
+          '<div style="display:flex; align-items:center; justify-content:space-between; background:#14171D; border:1px solid #2C313C; border-radius:10px; padding:8px 12px;">' +
+            '<div>' +
+              '<div style="font-size:13px; font-weight:700; color:#FFFFFF;">' + f.name + '</div>' +
+              '<div style="font-size:11px; color:#9CA3AF;">' + f.brand + ' · ' + f.protocol + ' (' + f.addr + ')</div>' +
+            '</div>' +
+            '<div class="tabular" style="text-align:right;">' +
+              '<div style="font-size:12px; font-weight:700; color:#22C55E;">已连接</div>' +
+              '<div style="font-size:11px; color:#9CA3AF;">' + f.rssi + ' dBm</div>' +
+            '</div>' +
+          '</div>';
+      }).join('');
+
+      container.innerHTML = '' +
+        '<div class="settings-layout">' +
+          '<div class="settings-col">' +
+            '<div class="settings-card">' +
+              '<div style="display:flex; justify-content:space-between; margin-bottom:8px;">' +
+                '<span style="font-size:14px; font-weight:700;">屏幕背光亮度 (CH422G)</span>' +
+                '<span id="val-bright" class="tabular" style="font-size:15px; font-weight:800; color:#FF9500;">' + state.brightness + '%</span>' +
+              '</div>' +
+              '<div class="touch-slider-h" id="sl-bright" style="height:44px;">' +
+                '<div class="fill" id="fill-bright" style="width:' + brightPct + '%; background:rgba(255,149,0,0.38); border-right:3px solid #FF9500;"></div>' +
+              '</div>' +
+            '</div>' +
+
+            '<div class="settings-card">' +
+              '<div style="font-size:14px; font-weight:700; margin-bottom:10px;">自动息屏时间</div>' +
+              '<div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px;">' +
+                [{ id: 'never', label: '常亮' }, { id: '1m', label: '1 分钟' }, { id: '5m', label: '5 分钟' }].map(function (o) {
+                  const act = state.sleepMode === o.id;
+                  return '<button class="sleep-btn" data-sleep="' + o.id + '" style="height:40px; border-radius:8px; font-size:13px; font-weight:700; border:1px solid ' + (act ? '#FF9500' : '#2C313C') + '; background:' + (act ? '#FF9500' : '#14171D') + '; color:' + (act ? '#0D0E12' : '#D1D5DB') + ';">' + o.label + '</button>';
+                }).join('') +
+              '</div>' +
+            '</div>' +
+
+            '<div class="settings-card" style="flex:1; display:flex; flex-direction:column; justify-content:space-between;">' +
+              '<div>' +
+                '<div style="font-size:14px; font-weight:700;">系统与出厂预设</div>' +
+                '<div style="font-size:12px; color:#9CA3AF; margin-top:4px;">重置全部 5 盏灯具参数、总推子及 6 组片场场景</div>' +
+              '</div>' +
+              '<button id="btn-factory-reset" style="width:100%; height:42px; margin-top:10px; border-radius:10px; background:#2B1416; border:1px solid #E53935; color:#FCA5A5; font-size:13px; font-weight:800;">恢复出厂预设</button>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="settings-card" style="display:flex; flex-direction:column; justify-content:space-between;">' +
+            '<div>' +
+              '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">' +
+                '<span style="font-size:14px; font-weight:700;">BLE 节点连接状态 (5/5)</span>' +
+                '<span style="font-size:11px; color:#22C55E; font-weight:600;">Wi-Fi 已关闭</span>' +
+              '</div>' +
+              '<div style="display:flex; flex-direction:column; gap:7px;">' + nodesHtml + '</div>' +
+            '</div>' +
+            '<button id="btn-ble-reconnect" style="width:100%; height:44px; margin-top:10px; border-radius:10px; font-size:14px; font-weight:800; background:' + (state.reconnecting ? '#2B2012' : '#FF9500') + '; border:1px solid #FF9500; color:' + (state.reconnecting ? '#FF9500' : '#0D0E12') + ';">' +
+              (state.reconnecting ? '正在重新握手 BLE 节点...' : '一键重连全部 BLE 节点') +
+            '</button>' +
+          '</div>' +
+        '</div>';
+
+      bindHorizontalSlider(container.querySelector('#sl-bright'), 10, 100, 1, function (val, ratio) {
+        state.brightness = val;
+        container.querySelector('#val-bright').textContent = val + '%';
+        container.querySelector('#fill-bright').style.width = (ratio * 100) + '%';
+        updateHeaderUI();
+      });
+
+      container.querySelectorAll('.sleep-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.sleepMode = btn.dataset.sleep;
+          appendBleLog('SYS', '自动息屏时间 -> ' + state.sleepMode, '#9CA3AF');
+          renderSettingsPage(container);
+        });
+      });
+
+      container.querySelector('#btn-ble-reconnect').addEventListener('click', function () {
+        if (state.reconnecting) return;
+        state.reconnecting = true;
+        appendBleLog('BLE Scan', '开始重连 Amaran Mesh Proxy / GATT / Godox 节点...', '#FF9500');
+        renderSettingsPage(container);
+        setTimeout(function () {
+          state.reconnecting = false;
+          fixtures.forEach(function (f) {
+            f.rssi = -46 - Math.floor(Math.random() * 20);
+          });
+          appendBleLog('BLE Scan', '全部 5 个 BLE 节点重连成功，信号强度已刷新', '#22C55E');
+          showToast('5 台 BLE 设备重连成功');
+          if (state.activeTab === 'settings') renderSettingsPage(container);
+        }, 1200);
+      });
+
+      container.querySelector('#btn-factory-reset').addEventListener('click', function () {
+        fixtures = createDefaultFixtures();
+        scenes = createDefaultScenes();
+        state.masterDimmer = 100;
+        state.blackout = false;
+        state.activeSceneId = null;
+        state.brightness = 100;
+        state.sleepMode = '5m';
+        appendBleLog('SYS', '已恢复出厂默认灯具参数与场景预设', '#EF4444');
+        showToast('已恢复出厂预设');
+        renderScreen();
+      });
+    }
+
+    // =========================================================================
+    // 10. 顶栏与外部日志面板事件绑定及首次启动渲染
+    // =========================================================================
+    document.querySelectorAll('.nav-tab').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        state.activeTab = btn.dataset.tab;
+        renderScreen();
+      });
+    });
+
+    document.getElementById('btn-blackout').addEventListener('click', function () {
+      state.blackout = !state.blackout;
+      appendBleLog('BROADCAST', state.blackout ? '>>> 全局 BLACKOUT 一键熄灯 <<<' : '解除 BLACKOUT，恢复输出', '#EF4444');
+      showToast(state.blackout ? '已进入 BLACKOUT 全局熄灯' : '已恢复灯光输出');
+      renderScreen();
+    });
+
+    document.getElementById('clear-log-btn').addEventListener('click', function () {
+      document.getElementById('ble-log-list').innerHTML = '';
+    });
+
+    let logVisible = true;
+    document.getElementById('toggle-log-btn').addEventListener('click', function () {
+      logVisible = !logVisible;
+      document.getElementById('ble-log-panel').style.display = logVisible ? 'block' : 'none';
+      document.getElementById('toggle-log-btn').textContent = logVisible ? '收起串口日志' : '展开串口日志';
+    });
+
+    // 立即渲染默认「控灯」主界面
+    renderScreen();
+  </script>
+</body>
+</html>
