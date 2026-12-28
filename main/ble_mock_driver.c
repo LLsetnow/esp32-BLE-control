@@ -13,7 +13,7 @@
 static const char *TAG = "BLE_TX";
 
 #define BLE_THROTTLE_MS     60
-#define MAX_THROTTLE_SLOTS  16
+#define MAX_THROTTLE_SLOTS  32
 #define LOCAL_GRACE_MS      1500
 
 typedef struct {
@@ -191,10 +191,10 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
                 }
             }
         }
-        ESP_LOGI(TAG, "[Scene Sync] 一键应用场景 [%s] (Master:%u%%) -> 同步 5 台设备", m->action, m->master_dimmer);
+        ESP_LOGI(TAG, "[Scene Sync] 一键应用场景 [%s] (Master:%u%%) -> 同步 %d 台设备", m->action, m->master_dimmer, FIXTURE_COUNT);
         break;
     case BLE_CMD_SCENE_SAVE:
-        ESP_LOGI(TAG, "[NVS Flash] 已将当前 5 盏灯状态(Master %u%%)覆写保存至 [%s]", m->master_dimmer, m->action);
+        ESP_LOGI(TAG, "[NVS Flash] 已将当前灯具状态(Master %u%%)覆写保存至 [%s]", m->master_dimmer, m->action);
         break;
     case BLE_CMD_FLASH_TEST: {
         char grp = (char)('A' + (m->fixture.group_idx & 3));
@@ -330,7 +330,7 @@ void ble_emit_power(const fixture_t *f) {
 void ble_mock_emit_master(uint8_t master_dimmer, bool immediate) {
     ble_msg_t m = {0};
     m.type = BLE_CMD_MASTER_SYNC;
-    m.throttle_slot = immediate ? -1 : 15;
+    m.throttle_slot = immediate ? -1 : (MAX_THROTTLE_SLOTS - 1);
     m.master_dimmer = master_dimmer;
     enqueue_msg(&m);
 }

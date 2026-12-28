@@ -36,7 +36,7 @@ static void raw_write_all(const uint8_t *data, size_t len) {
 }
 
 static void debug_reply(const char *fmt, ...) {
-    char buf[512];
+    char buf[1024];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
@@ -184,24 +184,25 @@ static void handle_mesh_cmd(const char *arg) {
         amaran_mesh_get_stats(&st);
         uint32_t online = console_model_fixture_list().online_mask;
         const amaran_mesh_cfg_t *cfg = amaran_mesh_get_cfg();
+        char slots_json[512];
+        size_t pos = 0;
+        for (int i = 0; i < AMARAN_SLOT_COUNT && pos < sizeof(slots_json); i++) {
+            int w = snprintf(slots_json + pos, sizeof(slots_json) - pos,
+                             "%s{\"addr\":\"0x%04X\",\"on\":%u,\"rssi\":%d}",
+                             i > 0 ? "," : "",
+                             cfg->slot_addr[i], (unsigned)((online >> i) & 1u),
+                             g_console.fixtures[i].rssi);
+            if (w <= 0) break;
+            pos += (size_t)w < sizeof(slots_json) - pos ? (size_t)w : sizeof(slots_json) - pos - 1;
+        }
         debug_reply(
             "MESH {\"bt\":%d,\"cfg\":%d,\"prov\":%d,\"local\":%d,\"scan\":%d,\"node\":\"0x%04X\",\"iv\":%lu,"
-            "\"tx\":%lu,\"tx_err\":%lu,\"rx\":%lu,\"paired\":%u,"
-            "\"slots\":[{\"addr\":\"0x%04X\",\"on\":%u,\"rssi\":%d},"
-            "{\"addr\":\"0x%04X\",\"on\":%u,\"rssi\":%d},"
-            "{\"addr\":\"0x%04X\",\"on\":%u,\"rssi\":%d},"
-            "{\"addr\":\"0x%04X\",\"on\":%u,\"rssi\":%d},"
-            "{\"addr\":\"0x%04X\",\"on\":%u,\"rssi\":%d}]}\n",
+            "\"tx\":%lu,\"tx_err\":%lu,\"rx\":%lu,\"paired\":%u,\"slots\":[%s]}\n",
             st.bt_ready ? 1 : 0, st.configured ? 1 : 0, st.provisioned ? 1 : 0,
             st.local_prov ? 1 : 0, st.scanning ? 1 : 0,
             st.node_addr, (unsigned long)st.iv_index,
             (unsigned long)st.tx_count, (unsigned long)st.tx_err_count, (unsigned long)st.rx_snoop_count,
-            console_model_get_paired_count(),
-            cfg->slot_addr[0], (online >> 0) & 1u, g_console.fixtures[0].rssi,
-            cfg->slot_addr[1], (online >> 1) & 1u, g_console.fixtures[1].rssi,
-            cfg->slot_addr[2], (online >> 2) & 1u, g_console.fixtures[2].rssi,
-            cfg->slot_addr[3], (online >> 3) & 1u, g_console.fixtures[3].rssi,
-            cfg->slot_addr[4], (online >> 4) & 1u, g_console.fixtures[4].rssi);
+            console_model_get_paired_count(), slots_json);
         return;
     }
 
@@ -310,7 +311,7 @@ static void handle_mesh_cmd(const char *arg) {
         char name_str[32] = {0};
         int n = sscanf(arg + 6, "%d %15s %31[^\n]", &slot, addr_str, name_str);
         if (n < 2 || slot < 0 || slot >= AMARAN_SLOT_COUNT) {
-            debug_reply("ERR:MESH_LIGHT_USAGE: MESH LIGHT <0..2> <addr> [name]\n");
+            debug_reply("ERR:MESH_LIGHT_USAGE: MESH LIGHT <0..%d> <addr> [name]\n", AMARAN_SLOT_COUNT - 1);
             return;
         }
         unsigned long addr = strtoul(addr_str, NULL, 0);

@@ -33,7 +33,8 @@
 static const char *TAG = "AMARAN_MESH";
 
 #define NVS_NAMESPACE            "amaran_mesh"
-#define NVS_KEY_CFG              "cfg_v5"
+#define NVS_KEY_CFG              "cfg_v6"
+#define NVS_KEY_CFG_V5           "cfg_v5"
 #define NVS_KEY_CFG_V4           "cfg_v4"
 #define NVS_KEY_CFG_V3           "cfg_v3"
 #define DEFAULT_NODE_ADDR        0x0001
@@ -70,11 +71,12 @@ static const godox_model_t *godox_node(uint16_t addr) {
 #define GODOX_OP ESP_BLE_MESH_MODEL_OP_3(GODOX_REQUEST, GODOX_COMPANY_ID)
 #define GODOX_REPLY ESP_BLE_MESH_MODEL_OP_3(GODOX_RESPONSE, GODOX_COMPANY_ID)
 
-// Keep cfg_v5 and scene blobs compatible. Bind each override to the paired node.
-// Local model confirmations are independent of Mesh slots and network keys.
+// Keep cfg_v6 and scene blobs compatible with older 5-slot NVS records via migration.
+// Bind each override to the paired node; local model confirmations stay independent of Mesh keys.
 #define NVS_KEY_ML100BI "ml100bi_v1"
 static uint8_t s_ml100bi[AMARAN_SCAN_MAX_DEVS][6];
-#define NVS_KEY_MODELS "models_v1"
+#define NVS_KEY_MODELS    "models_v2"
+#define NVS_KEY_MODELS_V1 "models_v1"
 typedef struct {
     uint16_t addr;
     uint8_t mac[6];
@@ -395,16 +397,51 @@ typedef struct {
     uint32_t iv_index;
     uint32_t seq_base;
     uint16_t node_addr;
+    bool slot_paired[5];
+    uint16_t slot_addr[5];
+    uint8_t slot_kind[5];
+    uint8_t slot_mac[5][6];
+    char slot_name[5][32];
+} amaran_mesh_cfg_v5_t;
+
+typedef struct {
+    bool configured;
+    bool local_prov;
+    uint8_t net_key[16];
+    uint8_t app_key[16];
+    uint32_t iv_index;
+    uint32_t seq_base;
+    uint16_t node_addr;
     bool slot_paired[3];
     uint16_t slot_addr[3];
     char slot_name[3][32];
 } amaran_mesh_cfg_v3_t;
 
+static void copy_cfg_v5(const amaran_mesh_cfg_v5_t *v5) {
+    memset(&s_cfg, 0, sizeof(s_cfg));
+    s_cfg.configured = true;
+    s_cfg.local_prov = v5->local_prov;
+    memcpy(s_cfg.net_key, v5->net_key, 16);
+    memcpy(s_cfg.app_key, v5->app_key, 16);
+    s_cfg.iv_index  = v5->iv_index;
+    s_cfg.seq_base  = v5->seq_base;
+    s_cfg.node_addr = v5->node_addr;
+    for (int i = 0; i < 5; i++) {
+        s_cfg.slot_paired[i] = v5->slot_paired[i];
+        s_cfg.slot_addr[i]   = v5->slot_addr[i];
+        s_cfg.slot_kind[i]   = v5->slot_kind[i];
+        memcpy(s_cfg.slot_mac[i], v5->slot_mac[i], 6);
+        memcpy(s_cfg.slot_name[i], v5->slot_name[i], sizeof(s_cfg.slot_name[i]));
+    }
+}
+
 static void load_cfg_nvs(void) {
     memset(&s_cfg, 0, sizeof(s_cfg));
+    memset(s_models, 0, sizeof(s_models));
     nvs_handle_t h;
     bool loaded = false;
-    bool migrated = false;
+    bool migrated_identity = false;
+    bool migrated_slots = false;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
         size_t saved = sizeof(s_ml100bi);
         if (nvs_get_blob(h, NVS_KEY_ML100BI, s_ml100bi, &saved) != ESP_OK || saved != sizeof(s_ml100bi))
@@ -413,9 +450,17 @@ static void load_cfg_nvs(void) {
         if (nvs_get_blob(h, NVS_KEY_CFG, &s_cfg, &len) == ESP_OK && len == sizeof(s_cfg) && s_cfg.configured) {
             loaded = true;
         } else {
-            len = sizeof(s_cfg);
-            if (nvs_get_blob(h, NVS_KEY_CFG_V4, &s_cfg, &len) == ESP_OK && len == sizeof(s_cfg) && s_cfg.configured) {
-                loaded = migrated = true;
+            amaran_mesh_cfg_v5_t v5 = {0};
+            size_t len5 = sizeof(v5);
+            if (nvs_get_blob(h, NVS_KEY_CFG_V5, &v5, &len5) == ESP_OK && len5 == sizeof(v5) && v5.configured) {
+                copy_cfg_v5(&v5);
+                loaded = migrated_slots = true;
+            } else {
+                len5 = sizeof(v5);
+                if (nvs_get_blob(h, NVS_KEY_CFG_V4, &v5, &len5) == ESP_OK && len5 == sizeof(v5) && v5.configured) {
+                    copy_cfg_v5(&v5);
+                    loaded = migrated_identity = migrated_slots = true;
+                }
             }
         }
         if (!loaded) {
@@ -439,21 +484,33 @@ static void load_cfg_nvs(void) {
                         dst++;
                     }
                 }
-                loaded = migrated = true;
+                loaded = migrated_identity = migrated_slots = true;
             }
         }
-        size_t size = sizeof(s_models);
-        if (!loaded || nvs_get_blob(h, NVS_KEY_MODELS, s_models, &size) != ESP_OK ||
-            size != sizeof(s_models)) memset(s_models, 0, sizeof(s_models));
+        if (loaded) {
+            size_t size = sizeof(s_models);
+            if (nvs_get_blob(h, NVS_KEY_MODELS, s_models, &size) != ESP_OK || size != sizeof(s_models)) {
+                memset(s_models, 0, sizeof(s_models));
+                size_t size1 = 5 * sizeof(model_override_t);
+                if (nvs_get_blob(h, NVS_KEY_MODELS_V1, s_models, &size1) == ESP_OK &&
+                    size1 == 5 * sizeof(model_override_t)) {
+                    ESP_LOGI(TAG, "Migrated 5-slot model overrides from models_v1 to models_v2");
+                } else {
+                    memset(s_models, 0, sizeof(s_models));
+                }
+            }
+        }
         nvs_close(h);
     }
     if (!loaded) {
         init_default_standalone_cfg();
         return;
     }
-    if (migrated) {
+    if (migrated_identity) {
         migrate_fixture_identity();
-        ESP_LOGI(TAG, "Migrated paired fixture identities to cfg_v5");
+    }
+    if (migrated_slots) {
+        ESP_LOGI(TAG, "Migrated paired fixture configuration to cfg_v6 (%d slots)", AMARAN_SLOT_COUNT);
     }
     if (s_cfg.node_addr == 0 || s_cfg.node_addr >= 0x8000) {
         s_cfg.node_addr = DEFAULT_NODE_ADDR;
@@ -471,7 +528,7 @@ static void maybe_bump_seq_nvs(void) {
 }
 
 /* ---- Zero-IDF-Patch Bidirectional Status Snoop via --wrap --------------- */
-#define SNOOP_DEDUP_SIZE 16
+#define SNOOP_DEDUP_SIZE 32
 static struct {
     uint16_t src;
     uint32_t seq;
@@ -2069,7 +2126,7 @@ int amaran_mesh_get_scan_list(amaran_scan_dev_t *out, int max_count) {
 
 static uint16_t alloc_free_unicast_addr(uint8_t slot) {
     // Reuse slot's existing address if already valid, otherwise pick first unused even addr >= 0x0002
-    for (uint16_t cand = 0x0002; cand <= 0x001E; cand += 2) {
+    for (uint16_t cand = 0x0002; cand <= 0x002E; cand += 2) {
         bool in_use = false;
         for (int i = 0; i < AMARAN_SLOT_COUNT; i++) {
             if (i != slot && s_cfg.slot_paired[i] && s_cfg.slot_addr[i] == cand) {
@@ -2122,7 +2179,7 @@ static esp_err_t start_pairing_device(int slot, amaran_scan_dev_t *dev) {
     if (slot == PAIR_SLOT_AUTO) slot = select_pair_slot(dev);
     if (slot < 0) {
         unlock_state();
-        set_pair_state(AMARAN_PAIR_FAILED, "已达最大 5 台设备上限，请先移除旧设备");
+        set_pair_state(AMARAN_PAIR_FAILED, "已达最大 10 台设备上限，请先移除旧设备");
         return ESP_ERR_NO_MEM;
     }
     if (s_cfg.slot_paired[slot] && memcmp(s_cfg.slot_mac[slot], dev->addr, 6)) {
