@@ -54,10 +54,27 @@ int main(void) {
     assert(fixture_identify("Mesh Device", false, AMARAN_300C).brand == BRAND_AMARAN);
 
     uint8_t addr[] = {1, 2, 3, 4, 5, 6};
-    uint8_t data[29] = {0x11, 0x02, 0, 1, 2, 3, 4, 5, 6, 2};
+    uint8_t data[29] = {0x11, 0x02, 0, 1, 2, 3, 4, 5, 6, 2, 0x06, 0x00};
     assert(fixture_sidus_report(addr, data, sizeof(data)));
+    assert(fixture_sidus_node(addr, data, sizeof(data)) == 0x0006);
     for (size_t n = 0; n < sizeof(data); ++n) assert(!fixture_sidus_report(addr, data, n));
     data[8] ^= 1;
     assert(!fixture_sidus_report(addr, data, sizeof(data)));
+    assert(fixture_sidus_node(addr, data, sizeof(data)) == 0);
+
+    // 0x1828 Proxy Network ID extraction
+    const uint8_t proxy_ad[11] = {0x28, 0x18, 0x00, 0x6E, 0xEF, 0xE0, 0x4F, 0x11, 0xC1, 0x5B, 0xF3};
+    uint8_t net_id[8] = {0};
+    assert(fixture_proxy_net_id(0x16, proxy_ad, sizeof(proxy_ad), net_id));
+    assert(net_id[0] == 0x6E && net_id[7] == 0xF3);
+    assert(!fixture_proxy_net_id(0x03, proxy_ad, sizeof(proxy_ad), net_id));
+
+    // 0x1827 Provisioning Service Data model extraction
+    const uint8_t ace_mac[6] = {0xA4, 0xC1, 0x38, 0x50, 0x37, 0x9D};
+    uint8_t prov_ad[20] = {0x27, 0x18};
+    memcpy(prov_ad + 2, "400U5-50379D0000", 16);
+    bool is_sidus = false;
+    assert(fixture_prov_service_model(0x16, prov_ad, sizeof(prov_ad), ace_mac, &is_sidus) == AMARAN_ACE_25C);
+    assert(is_sidus);
     puts("fixture identity tests passed");
 }

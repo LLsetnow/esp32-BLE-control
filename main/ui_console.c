@@ -939,6 +939,7 @@ static void on_slider_cct_touch(lv_event_t *e) {
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
     const amaran_profile_t *profile = fixture_profile(f);
     int span = profile->max_k - profile->min_k;
+    if (span <= 0) return;
     int val = slider_value(e, f->cct, profile->min_k, profile->max_k, CCT_STEP_K, CCT_STEP_K, false);
     if (val == f->cct) return;
     f->cct = (uint16_t)val;
@@ -1835,24 +1836,26 @@ static void populate_control_panel(lv_obj_t *panel) {
         lv_obj_t *tr_int = create_slider_block(body, "亮度 Intensity", int_buf, 52, &s_val_int, on_slider_int_touch);
         s_fill_int = create_fill_bar(tr_int, (sel->intensity * (GRAD_W - 2)) / 100, 50, COL_AMBER_DIM, COL_AMBER);
 
-        // 2. CCT gradient slider
-        char cct_buf[16];
-        snprintf(cct_buf, sizeof(cct_buf), "%uK", sel->cct);
+        // 2. CCT gradient slider (omitted for fixed-CCT daylight fixtures)
         const amaran_profile_t *profile = fixture_profile(sel);
-        update_cct_gradient(profile);
-        char range[48];
-        snprintf(range, sizeof(range), UI_CCT_RANGE, profile->min_k, profile->max_k);
-        lv_obj_t *tr_cct = create_slider_block(body, range, cct_buf, 52, &s_val_cct, on_slider_cct_touch);
-        lv_obj_set_style_bg_opa(tr_cct, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(tr_cct, 0, 0);
-        if (s_tex_cct) {
-            lv_obj_t *img = lv_image_create(tr_cct);
-            lv_image_set_src(img, &s_img_cct);
-            lv_obj_set_pos(img, 0, 0);
-            lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+        if (profile->max_k > profile->min_k) {
+            char cct_buf[16];
+            snprintf(cct_buf, sizeof(cct_buf), "%uK", sel->cct);
+            update_cct_gradient(profile);
+            char range[48];
+            snprintf(range, sizeof(range), UI_CCT_RANGE, profile->min_k, profile->max_k);
+            lv_obj_t *tr_cct = create_slider_block(body, range, cct_buf, 52, &s_val_cct, on_slider_cct_touch);
+            lv_obj_set_style_bg_opa(tr_cct, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_width(tr_cct, 0, 0);
+            if (s_tex_cct) {
+                lv_obj_t *img = lv_image_create(tr_cct);
+                lv_image_set_src(img, &s_img_cct);
+                lv_obj_set_pos(img, 0, 0);
+                lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+            }
+            float cct_r = (float)(sel->cct - profile->min_k) / (profile->max_k - profile->min_k);
+            s_thumb_cct = create_thumb_line(tr_cct, 52, cct_r);
         }
-        float cct_r = (float)(sel->cct - profile->min_k) / (profile->max_k - profile->min_k);
-        s_thumb_cct = create_thumb_line(tr_cct, 52, cct_r);
 
         if (fixture_gm_scale(sel) != GM_NONE) {
             char gm_buf[24];
@@ -2813,7 +2816,7 @@ static void on_scan_model_click(lv_event_t *e) {
 
 static void on_scan_restore_click(lv_event_t *e) {
     const struct scan_action *action = lv_event_get_user_data(e);
-    if (mesh_restore_godox(action->addr, action->proxy_addr) != ESP_OK)
+    if (mesh_restore_fixture(action->addr, action->proxy_addr) != ESP_OK)
         ui_console_show_toast(UI_SCAN_CHANGED);
     lv_async_call(async_refresh_scan_modal, NULL);
 }
@@ -2869,7 +2872,11 @@ static void refresh_scan_modal_ui(bool force_list) {
         for (const char *p = list[i].name; *p; ++p)
             sig = (sig ^ (uint8_t)*p) * 16777619u;
         sig = (sig ^ list[i].radio) * 16777619u;
-        sig = (sig ^ list[i].proxy_addr ^ (list[i].can_restore << 16)) * 16777619u;
+        sig = (sig ^ list[i].proxy_addr ^ (list[i].can_restore << 16) ^
+               (list[i].same_network << 17) ^ (list[i].other_network << 18) ^
+               ((uint32_t)list[i].uuid_model << 19)) * 16777619u;
+        sig = (sig ^ list[i].live_ver.valid ^ ((uint32_t)list[i].live_ver.kind << 2) ^
+               ((uint32_t)list[i].live_ver.min_k << 4) ^ ((uint32_t)list[i].live_ver.max_k << 18)) * 16777619u;
         sig ^= (list[i].identity.brand << 8) | (list[i].identity.manual << 5) |
                (list[i].paired << 4) | list[i].bearer;
         if (list[i].identity.profile)
@@ -2974,10 +2981,23 @@ static void refresh_scan_modal_ui(bool force_list) {
         if (id->brand == BRAND_SIDUS) brand = UI_SCAN_SIDUS;
         const char *model = id->profile && id->profile->name[0] ? id->profile->name : d->name;
         char title[104];
-        if (id->brand == BRAND_GODOX && id->profile) {
-            const char *format = id->profile->kind == AMARAN_KIND_RGB_CCT ? UI_SCAN_RGB : UI_SCAN_BICOLOR;
-            snprintf(title, sizeof(title), format, brand, model,
-                     id->profile->min_k, id->profile->max_k);
+        if (id->profile && id->profile->name[0]) {
+            if (id->profile->min_k == id->profile->max_k) {
+                snprintf(title, sizeof(title), UI_SCAN_DAYLIGHT, brand, model, id->profile->min_k);
+            } else {
+                const char *format = id->profile->kind == AMARAN_KIND_RGB_CCT ? UI_SCAN_RGB : UI_SCAN_BICOLOR;
+                snprintf(title, sizeof(title), format, brand, model,
+                         id->profile->min_k, id->profile->max_k);
+            }
+        } else if (d->live_ver.valid) {
+            if (d->live_ver.min_k == d->live_ver.max_k) {
+                snprintf(title, sizeof(title), UI_SCAN_DAYLIGHT_LIVE, brand, d->live_ver.min_k);
+            } else {
+                const char *format = d->live_ver.kind == AMARAN_KIND_RGB_CCT
+                                         ? UI_SCAN_RGB_LIVE
+                                         : UI_SCAN_BICOLOR_LIVE;
+                snprintf(title, sizeof(title), format, brand, d->live_ver.min_k, d->live_ver.max_k);
+            }
         } else if (model[0] && !(id->brand == BRAND_SIDUS && !strcmp(model, "Sidus"))) {
             snprintf(title, sizeof(title), UI_SCAN_MODEL, brand, model);
         } else {
@@ -3030,7 +3050,7 @@ static void refresh_scan_modal_ui(bool force_list) {
         }
         bool enabled = can_pair || d->can_restore;
         const char *action = d->paired ? UI_SCAN_PAIRED :
-                             d->proxy_addr && id->godox ? UI_SCAN_RESET :
+                             (d->proxy_addr && (id->godox || d->sidus_report)) || d->other_network ? UI_SCAN_RESET :
                              id->brand == BRAND_GODOX ? UI_SCAN_KNOWN : UI_SCAN_WAIT;
         lv_obj_set_size(pb, 112, 34);
         lv_obj_align(pb, LV_ALIGN_RIGHT_MID, 0, 0);
@@ -3076,6 +3096,8 @@ static void close_scan_modal(void) {
     memset(s_scan_actions, 0, sizeof(s_scan_actions));
     s_scan_list_box = NULL;
     s_scan_status_lbl = NULL;
+    console_model_sync_amaran_cfg();
+    render_screen();
 }
 
 static void open_scan_modal(void) {

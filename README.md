@@ -50,16 +50,24 @@
 
 ## 艾蒙拉型号与调色范围
 
-固件从配对时的蓝牙名称或导入的灯名识别型号。启动时会用前 5 秒的蓝牙广播尝试补全已配对、名称为空的节点，要求设备地址匹配且广播包含可识别的完整名称。型号表见 [amaran_profile.c](main/amaran_profile.c)。
+固件通过多种信号识别艾蒙拉（Sidus Mesh）灯具类型与调色范围，完整型号表见 [amaran_profile.c](main/amaran_profile.c)（覆盖 45 款艾蒙拉型号，含 5 位 Sidus 产品码映射，参见[第三方许可](THIRD_PARTY_NOTICES.md)）：
+
+- **未入网（蓝牙重置后扫描）**：优先解析配网 Device UUID / `0x1827` 服务数据中的严格 `<5位产品码>-<6位MAC后六位>` 前缀（如 `400U5` = Ace 25c、`400T5` = Ace 25x、`400X5` = Pano 120c），即使灯具不广播完整蓝牙名称或仅广播 `SLCK Light`，也能在扫描列表直接识别准确型号与色温范围并在配对成功后自动写入。同时兼容蓝牙名称与导入灯名识别。
+- **已入网灯具（Mesh Proxy `0x1828`）**：对比 `0x1828` 服务数据中的 8 字节 Network ID 与控制板当前 Mesh 网络，并从 `0xFF` 厂商广播解析节点单播地址。
+  - 若属于当前控制板 Mesh 网络，扫描时通过只读 Telink `CMD_VERSION`（`0x26` 命令 `0x00`）查询灯具硬件上报的光学类型（全彩 / 双色温 / 定色温）与色温上下限，直接显示实际能力并提供「恢复连接」入口；未手动指定型号时也按实测硬件范围控制色温和 G/M。
+  - 若属于其他 Mesh 网络，扫描列表显示「请重置蓝牙」，不再停留在「待确认」。
+  - 删除艾蒙拉灯具时，保留与 MAC 绑定的型号记录作为识别提示（重新配网其他设备时自动覆盖）。
 
 | 型号和参数来源 | 色温 | 绿 / 洋红偏移 | HSI、色轮 |
 | --- | --- | --- | --- |
-| [Ace 25c](https://help.amarancreators.com/en/amaran-ace-25c/menu-options)、[Pano 120c](https://help.amarancreators.com/en/amaran-pano-120c/operation-and-controls) | 2300–10000 K | −10 至 +10 | 支持 |
-| [150c、300c](https://help.amarancreators.com/en/amaran-150c-300c/light-configuration-settings) | 2500–7500 K | −1.0 至 +1.0 | 支持 |
-| [Ace 25x](https://help.amarancreators.com/en/amaran-ace-25x/menu-options)、[COB 60x](https://www.microgamma.com/PDF/aputure/amaran-60x-manualEN.pdf#page=11)、[COB 60x S](https://help.amarancreators.com/en/amaran-60xs/photometrics-technical-specifications) | 2700–6500 K | 隐藏 | 隐藏 |
+| [Ace 25c](https://help.amarancreators.com/en/amaran-ace-25c/menu-options)、[Pano 120c](https://help.amarancreators.com/en/amaran-pano-120c/operation-and-controls)、Pano 60c、Ray 系列 | 2300–10000 K | −10 至 +10 | 支持 |
+| [150c、300c](https://help.amarancreators.com/en/amaran-150c-300c/light-configuration-settings)、200c、P60c、F21c/F22c、T2c/T4c | 2500–7500 K | −1.0 至 +1.0 | 支持 |
+| PT1c / PT2c / PT4c | 2700–10000 K | −1.0 至 +1.0 | 支持 |
+| [Ace 25x](https://help.amarancreators.com/en/amaran-ace-25x/menu-options)、[COB 60x](https://www.microgamma.com/PDF/aputure/amaran-60x-manualEN.pdf#page=11)、[COB 60x S](https://help.amarancreators.com/en/amaran-60xs/photometrics-technical-specifications)、100x–300x、Verge、Halo 系列 | 2700–6500 K | 隐藏 | 隐藏 |
+| COB 60d / 60d S / 100d / 200d 系列（定色温） | 5600 K | 隐藏 | 隐藏 |
 
-- 只收到 Mesh 功能列表或 HSI 回包时，固件只能确认部分控制能力。名称为空、出现多个冲突型号或仅有 120c 时，不推断具体型号。未识别时沿用 2700–6500 K，点击「设置型号」即可指定。手动选择优先，单独保存在 NVS 的 `models_v1` 中，解除配对时清除。
-- 色温可拖动粗调，也可用加减键逐档调整。每档 100 K，避免设置灯具无法回读的中间值。切换型号、调用场景和发送前都会限制输出范围，超出型号范围的回报不会覆盖当前色温。G/M 保留原场景存储格式，界面换算到灯具的刻度。色条仅用于预览。
+- **实机验证**覆盖 Ace 25c（`0x0006`：`CMD_VERSION` 实测回报全彩 `2300–10000 K`）与 Ace 25x（`0x0004`：`CMD_VERSION` 实测回报双色温 `2700–6500 K`）的已入网能力识别、扫描列表恢复连接、控灯页色温范围自适应及重启持久化；未入网 UUID 识别与 45 款产品码查表已通过主机单测。
+- 手动选择型号优先，单独保存在 NVS 的 `models_v1` 中。色温可拖动粗调或加减键逐档 100 K 调整；定色温灯具自动隐藏色温滑块。
 - 串口 `STATE` 返回当前灯的 `model`、`manual`、`min_k`、`max_k`。空型号表示待确认，`manual=1` 表示手动指定。
 
 ## 灯具状态
