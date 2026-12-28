@@ -6,12 +6,12 @@
   <meta name="color-scheme" content="dark">
   <meta name="description" content="多品牌控灯台：本地 BLE 与 ESP32 固件连接验证。">
   <title>BLE Lighting Lab · 连接验证台</title>
-  <link rel="stylesheet" href="styles.css?v=0.5.0">
+  <link rel="stylesheet" href="styles.css?v=0.6.0">
 </head>
 <body>
 <header class="top"><div class="shell header-row"><div class="brand"><span class="brand-symbol" aria-hidden="true">◈</span><span>BLE <strong>LIGHTING LAB</strong></span><span class="header-divider"></span><span class="muted small">多品牌控灯台</span></div><span class="badge"><i></i> PRIVATE REPORTS</span></div></header>
 <main class="shell">
-  <section class="hero"><div><div class="eyebrow"><span class="dot"></span> DEVICE DIAGNOSTICS / 01</div><h1>蓝牙连接验证台<span class="amber">.</span></h1><p>验证灯具连接、识别传输协议、定位通信故障。<br class="wide"> 先收集证据，再进行适配。</p></div><div class="version"><span>WEB BUILD</span><strong id="webVersion">0.5.0</strong><small>基于固件源码 <code id="baseCommit">--</code></small></div></section>
+  <section class="hero"><div><div class="eyebrow"><span class="dot"></span> DEVICE DIAGNOSTICS / 01</div><h1>蓝牙连接验证台<span class="amber">.</span></h1><p>验证灯具连接、识别传输协议、定位通信故障。<br class="wide"> 先收集证据，再进行适配。</p></div><div class="version"><span>WEB BUILD</span><strong id="webVersion">0.6.0</strong><small>基于固件源码 <code id="baseCommit">--</code></small></div></section>
   <div class="notice" id="browserNotice" role="status">正在检查浏览器能力…</div>
   <nav class="mode-tabs" aria-label="诊断模式"><button type="button" class="mode active" id="bleTab" aria-pressed="true"><span>01</span><b>网页直连灯具</b><small>Web Bluetooth · 无需 ESP32</small></button><button type="button" class="mode" id="serialTab" aria-pressed="false"><span>02</span><b>实际固件验证</b><small>Web Serial · USB 开发板</small></button></nav>
   <div class="workspace">
@@ -23,6 +23,7 @@
         <div class="actions"><button id="choose" class="primary">选择灯具并深度诊断 <span>↗</span></button><button id="disconnect" class="secondary" disabled>断开</button></div>
         <div class="subtle">默认深度诊断：尝试监听已授权设备广播、读取 DIS 型号 / 厂商 / 固件版本、标准电量及服务；仅明确选择 PavoTube II 6C 且匹配 UART 服务时，发送只读亮度查询。不配网、不修改灯光、不恢复出厂设置。</div>
         <div class="notice compact" id="deepResult" role="status">深度诊断已开启：请选择你有权测试的灯具。</div>
+        <div class="control-test"><h3>单次控灯测试</h3><p>仅在明确支持的 UART 协议上执行一次降低亮度并恢复。已点亮灯具才允许测试，不会自动触发。请勿直视灯具，测试期间勿关闭页面。</p><div class="actions"><button class="secondary" id="blePulse" disabled>测试一次变暗并恢复</button></div><small id="blePulseHint">Mesh 灯具需要已配对的 ESP32 固件；连接成功不代表有控灯权限。</small><div id="blePulseResult" class="notice compact" role="status" hidden></div><div class="actions" id="bleVisual" hidden><button id="bleSeen" class="secondary">看到了变化</button><button id="bleNotSeen" class="secondary">没看到变化</button></div></div>
         <div class="divider"></div>
         <div class="result-head"><h3>连接与型号识别</h3><span class="pill muted" id="bleProtocol">待识别</span></div><dl class="identity-grid"><div><dt>01 / 用户所选型号</dt><dd id="declaredResult">未选择型号</dd><small>仅为测试者声明</small></div><div><dt>02 / 协议识别</dt><dd id="protocolResult">未检测</dd><small id="protocolEvidence">来自实际 GATT 服务</small></div><div><dt>03 / 实际型号确认</dt><dd id="actualModel">未确认</dd><small id="identityEvidence">尚无设备证据</small></div></dl>
         <dl class="result-grid"><div><dt>当前设备（仅本地显示）</dt><dd id="deviceName">—</dd></div><div><dt>GATT 连接耗时</dt><dd id="latency">—</dd></div><div><dt>发现的服务数量</dt><dd id="serviceCount">—</dd></div><div><dt>广播解析（若浏览器支持）</dt><dd id="advertisementResult">未检测</dd></div><div><dt>DIS 型号</dt><dd id="infoModel">—</dd></div><div><dt>DIS 厂商</dt><dd id="infoManufacturer">—</dd></div><div><dt>DIS 固件版本</dt><dd id="infoFirmware">—</dd></div></dl>
@@ -38,6 +39,7 @@
         <div class="actions wrap"><button id="serialState" class="secondary serial-action" disabled>读取 STATE</button><button id="serialMesh" class="secondary serial-action" disabled>读取 MESH STATUS</button><button id="serialScan" class="primary serial-action" disabled>扫描 6 秒</button><button id="serialList" class="secondary serial-action" disabled>读取扫描列表</button></div>
         <dl class="result-grid"><div><dt>蓝牙栈</dt><dd id="fwBt">—</dd></div><div><dt>已配对 / 在线</dt><dd id="fwPaired">—</dd></div><div><dt>发送 / 错误 / 接收</dt><dd id="fwTx">—</dd></div><div><dt>扫描结果</dt><dd id="fwCount">—</dd></div><div><dt>当前灯位传输类型（固件报告）</dt><dd id="fwTransport">—</dd></div><div><dt>当前灯位型号配置</dt><dd id="fwModel">—</dd></div></dl>
         <div class="table-wrap"><table><thead><tr><th>序号</th><th>品牌 / 型号（固件识别）</th><th>RSSI</th><th>承载</th><th>可配对</th></tr></thead><tbody id="scanBody"><tr><td colspan="5" class="empty">等待固件扫描返回结果。</td></tr></tbody></table></div>
+        <div class="control-test"><h3>已配对灯具控制验证</h3><p>只测试指定且当前在线、已点亮的连续光灯具；需要包含 TEST 命令的新固件。将实际输出短暂降低为原亮度的一半，再发送恢复命令，禁止自动配网。</p><label for="pulseSlot">选择一个符合条件的灯位</label><select id="pulseSlot" disabled><option value="">请先连接支持测试的新固件</option></select><div class="actions wrap"><button id="refreshTestSlots" class="secondary serial-action" disabled>刷新可测试灯位</button><button id="serialPulse" class="primary" disabled>测试一次变暗并恢复</button></div><div id="serialPulseResult" class="notice compact" role="status" hidden></div><div class="actions" id="serialVisual" hidden><button id="serialSeen" class="secondary">看到了变化</button><button id="serialNotSeen" class="secondary">没看到变化</button></div></div>
         <p class="footnote">扫描只用于发现；不会自动配对任何灯具。已配对灯具在线状态仅以固件返回为准。南光 Mesh / BLE-UART 属实验性支持，尚未真机验证。</p>
       </div>
     </section>
@@ -46,5 +48,5 @@
   </div>
   <footer><span>ESP32 BLE CONTROL · CONNECTION VERIFIER</span><span>非官方灯具工具 / HTTPS 私有报告接收 / 用户主动授权</span></footer>
 </main>
-<script type="module" src="app.js?v=0.5.0"></script>
+<script type="module" src="app.js?v=0.6.0"></script>
 </body></html>

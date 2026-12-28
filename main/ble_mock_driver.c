@@ -1,4 +1,5 @@
 #include "ble_mock_driver.h"
+#include "fixture_pulse.h"
 #include "amaran_mesh.h"
 #include "nanlite.h"
 #include "nanlite_gatt.h"
@@ -37,9 +38,85 @@ static QueueHandle_t s_queue = NULL;
 static throttle_entry_t s_slots[MAX_THROTTLE_SLOTS];
 static volatile int64_t s_last_local_tx_ms[FIXTURE_COUNT];
 static uint16_t s_godox_staged_addr[FIXTURE_COUNT];
+// Mark only actual brightness-bearing feedback outside local edit grace.
+static int64_t s_test_level_ms[FIXTURE_COUNT];
+static fixture_t s_test_observed[FIXTURE_COUNT];
 
 static int64_t now_ms(void) {
     return esp_timer_get_time() / 1000;
+}
+
+static bool same_test_target(const fixture_t *a, const fixture_t *b);
+// Only the already-paired, recently online continuous lamp with recent level feedback is eligible.
+bool ble_driver_can_test_pulse(uint8_t slot) {
+    if (slot >= FIXTURE_COUNT || g_console.blackout || g_console.master_dimmer != 100) return false;
+    const fixture_t *f = &g_console.fixtures[slot];
+    uint8_t dim;
+    if (!fixture_is_online_at(f, now_ms()) || s_test_level_ms[slot] <= 0 ||
+        now_ms() - s_test_level_ms[slot] > 16000 ||
+        !same_test_target(&s_test_observed[slot],f) || s_test_observed[slot].intensity != f->intensity ||
+        !s_test_observed[slot].on || !f->on || f->type == FIXTURE_TYPE_FLASH ||
+        !fixture_pulse_level(f->intensity, &dim) || f->mode == LIGHT_MODE_FX) return false;
+    amaran_mesh_stats_t st;
+    amaran_mesh_get_stats(&st);
+    amaran_pair_status_t pair;
+    amaran_mesh_get_pair_status(&pair);
+    if (st.scanning || amaran_pair_is_active(pair.state)) return false;
+    if (f->proto == PROTO_NANLITE_UART) return nanlite_gatt_is_connected(slot);
+    return fixture_uses_mesh(f) && f->mesh_addr >= 2 && f->mesh_addr <= 0x7fff && amaran_mesh_is_ready();
+}
+
+// Godox brightness is part of the native mode frame; never send Sidus frames
+// to Godox. Nanlite and Sidus have independent brightness commands.
+static esp_err_t test_send_level(const fixture_t *f, uint8_t level) {
+    if (f->proto == PROTO_NANLITE_UART) return nanlite_gatt_send_brightness(f->id, level);
+    if (f->proto == PROTO_GODOX_MESH) {
+        if (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL)
+            return amaran_mesh_send_hsi(f->mesh_addr, f->hue, f->sat, level);
+        return amaran_mesh_send_cct(f->mesh_addr, f->cct, level, f->gm);
+    }
+    if (f->proto == PROTO_AMARAN_MESH || f->proto == PROTO_NANLITE_MESH)
+        return amaran_mesh_send_brightness(f->mesh_addr, level);
+    return ESP_ERR_NOT_SUPPORTED;
+}
+static bool same_test_target(const fixture_t *a, const fixture_t *b) {
+    return b->paired && a->proto == b->proto && a->mesh_addr == b->mesh_addr &&
+        a->model == b->model && a->godox_kind == b->godox_kind &&
+        a->nanlite_model == b->nanlite_model &&
+        !memcmp(a->nanlite_mac,b->nanlite_mac,sizeof(a->nanlite_mac));
+}
+static bool same_test_state(const fixture_t *a, const fixture_t *b) {
+    return a->on == b->on && a->intensity == b->intensity && a->mode == b->mode &&
+           a->cct == b->cct && a->gm == b->gm && a->hue == b->hue && a->sat == b->sat &&
+           !g_console.blackout && g_console.master_dimmer == 100;
+}
+ble_test_pulse_result_t ble_driver_test_pulse(uint8_t slot) {
+    ble_test_pulse_result_t r = {.status = "not_eligible"};
+    if (!ble_driver_can_test_pulse(slot)) return r;
+    const fixture_t saved = g_console.fixtures[slot];
+    r.original = saved.intensity;
+    if (!fixture_pulse_level(r.original,&r.reduced)) return r;
+    // Suppress reflecting our own transitory level into the console model.
+    s_test_level_ms[slot] = 0;
+    s_last_local_tx_ms[slot] = now_ms();
+    esp_err_t down = test_send_level(&saved,r.reduced);
+    vTaskDelay(pdMS_TO_TICKS(700));
+    // Never restore a stale value to a different or externally edited slot.
+    const fixture_t current = g_console.fixtures[slot];
+    if (!same_test_target(&saved,&current) || !same_test_state(&saved,&current)) {
+        r.status = "state_changed";
+        return r;
+    }
+    s_last_local_tx_ms[slot] = now_ms();
+    esp_err_t restored = test_send_level(&saved,r.original);
+    if (restored != ESP_OK && same_test_target(&saved,&g_console.fixtures[slot]) &&
+        same_test_state(&saved,&g_console.fixtures[slot])) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        restored = test_send_level(&saved,r.original);
+    }
+    r.restore_sent = restored == ESP_OK;
+    r.status = restored != ESP_OK ? "restore_failed" : down != ESP_OK ? "send_failed" : "sent";
+    return r;
 }
 
 static void send_godox_power(const fixture_t *f, bool on) {
@@ -347,6 +424,11 @@ void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_st
                 f->gm = fixture_gm_scale(f) == GM_NONE ? 0 : (int8_t)(godox ? st->gm : st->gm * 10);
             }
         }
+        if (!g_console.blackout && g_console.master_dimmer == 100 &&
+            (!nanlite_mesh || st->command_type == NANLITE_OPT_BRIGHTNESS || st->command_type == NANLITE_OPT_STATE)) {
+            s_test_observed[idx] = *f;
+            s_test_level_ms[idx] = t;
+        }
     }
 
     // Rebuilding all controls for each unchanged poll reply can swallow
@@ -373,7 +455,13 @@ void ble_driver_on_nanlite_uart_status(uint8_t slot, bool connected,
     if (connected && st && st->valid && !st->presence_only &&
         t - s_last_local_tx_ms[slot] > LOCAL_GRACE_MS) {
         merge_nanlite(f, st, param);
+        if (!g_console.blackout && g_console.master_dimmer == 100 &&
+            (param == NANLITE_OPT_BRIGHTNESS || param == NANLITE_OPT_STATE)) {
+            s_test_observed[slot] = *f;
+            s_test_level_ms[slot] = t;
+        }
     }
+    if (!connected) s_test_level_ms[slot] = 0;
 
     if (before.connected != f->connected || before.on != f->on || before.mode != f->mode ||
         before.intensity != f->intensity || before.cct != f->cct ||

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "fixture_model.h"
 #include "amaran_telink.h"
+#include "esp_err.h"
 
 typedef enum {
     BLE_CMD_FIXTURE_UPDATE = 0,
@@ -32,3 +33,14 @@ void ble_mock_emit_sys(const char *msg);
 void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_status_t *st);
 void ble_driver_on_nanlite_uart_status(uint8_t slot, bool connected,
                                        const amaran_status_t *st, uint8_t param);
+
+
+// Explicit diagnostic only; no pairing/state persistence, dim once and restore.
+typedef struct {
+    const char *status;
+    uint8_t original;
+    uint8_t reduced;
+    bool restore_sent;
+} ble_test_pulse_result_t;
+bool ble_driver_can_test_pulse(uint8_t slot);
+ble_test_pulse_result_t ble_driver_test_pulse(uint8_t slot);

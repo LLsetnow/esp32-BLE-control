@@ -8,7 +8,7 @@ test('Both protocols are ambiguous, no unsupported-device assertion',()=>{assert
 test('Firmware response parsing only includes diagnostic counters',()=>{const result=parseFirmwareLine('MESH {"bt":1,"cfg":1,"paired":2,"tx":8,"tx_err":0,"rx":5,"node":"0x0001","slots":[{"addr":"0x2","on":1},{"addr":"0x3","on":0}],"key":"PRIVATE"}');assert.deepEqual(result,{type:'mesh',value:{bt:1,cfg:1,tx:8,tx_err:0,rx:5,paired:2,online:1}})});
 test('scan with spaces names preserves structured fields',()=>{const r=parseFirmwareLine('SCAN_DEV 0 A1:B2:C3:D4:E5:F6 rssi=-55 bearer=PB-GATT name=Lamp With Space brand=nanlite model=PavoTube II 6C manual=0 radio=0000 pairable=1 proxy=0000 net=- ver=0-0:2 restore=0');assert.equal(r.value.model,'PavoTube II 6C');assert.equal(r.value.brand,'nanlite');assert.equal(r.value.rssi,-55);assert.equal(r.value.pairable,true);assert.ok(!JSON.stringify(r).includes('A1:B2'))});
 test('scan count zero and malformed messages are explicit',()=>{assert.deepEqual(parseFirmwareLine('SCAN_COUNT 0'),{type:'count',value:0});assert.equal(parseFirmwareLine('STATE {oops').type,'invalid');assert.equal(parseFirmwareLine('I (100) unrelated debug log'),null)});
-test('firmware command allow-list omits mutating operations',()=>{assert.deepEqual(COMMANDS,['STATE','MESH STATUS','MESH SCAN ON','MESH SCAN LIST','MESH SCAN OFF']);assert.ok(!COMMANDS.some(x=>/PAIR |RESET|KEY|POWER/.test(x)))});
+test('firmware command allow-list omits mutating operations',()=>{assert.deepEqual(COMMANDS,['STATE','MESH STATUS','MESH SCAN ON','MESH SCAN LIST','MESH SCAN OFF','MESH TEST LIST']);assert.ok(!COMMANDS.some(x=>/PAIR |RESET|KEY|POWER/.test(x)))});
 test('export removes device id/name, raw logs, addresses, and keys',()=>{const r=makeReport({ble:{name:'PRIVATE_NAME',id:'PRIVATE_ID',raw:'PRIVATE_RAW',connected:true,services:[service(2)]},firmware:{mesh:{paired:2,net_key:'PRIVATE_KEY',online:1},devices:[{index:0,model:'PRIVATE_MODEL',brand:'nanlite',mac:'A1:B2:C3:D4:E5:F6',bearer:'PB-GATT',rssi:-49,pairable:true}]},notes:'MAC A1:B2:C3:D4:E5:F6',date:new Date('2026-12-28T00:00:00Z')});let str=JSON.stringify(r);for(const bad of ['PRIVATE_NAME','PRIVATE_ID','PRIVATE_RAW','PRIVATE_KEY','PRIVATE_MODEL','A1:B2:C3:D4:E5:F6'])assert.ok(!str.includes(bad));assert.equal(r.browser_ble.protocol,'uart');assert.equal(r.firmware_serial.scan_devices[0].brand,'nanlite');assert.match(r.notes,/redacted/)});
 import {uartReadBrightness,validateBrightnessResponse,hex,cleanProbes} from '../diagnostics.js';
 import {CATALOG} from '../catalog.js';
@@ -67,4 +67,20 @@ test('DIS manufacturer, model and firmware distinguish self-reported from candid
  assert.equal(cleanIdentity({info:{...info,firmware:{status:'ok',value:'private-serial'}}}).device_information.firmware,null);
  assert.equal(identifyFixture({info:{model:{status:'ok',value:'unknown model 123'}}}).status,'reported-unmapped');
  assert.equal(identifyFixture({info,advertisement:{productCodes:['400T5']}}).status,'conflict');
+});
+
+import {uartWriteBrightness,dimLevel,cleanControlTest} from '../diagnostics.js';
+test('dim-only control write vector matches native Nanlite C layout and never increases light',()=>{
+ assert.equal(dimLevel(50),25);assert.equal(dimLevel(1),null);assert.equal(dimLevel(0),null);assert.equal(dimLevel(101),null);
+ const bytes=uartWriteBrightness(6,25);assert.deepEqual([...bytes.slice(0,13)],[250,85,0,17,1,6,4,1,1,0,25,0,4]);
+ const sum=bytes.slice(0,13).reduce((a,b)=>a+b,1);assert.equal((bytes[13]<<8)|bytes[14],sum);
+ assert.throws(()=>uartWriteBrightness(6,0));
+});
+test('firmware test capability/results parser distinguishes send and restoration and hides raw payload',()=>{
+ assert.equal(parseFirmwareLine('TEST_CAP 1').type,'test-cap');
+ assert.equal(parseFirmwareLine('TEST_SLOT 0 eligible=1 level=50 model=Ace 25c transport=sidus').value.eligible,true);
+ const r=parseFirmwareLine('TEST_RESULT slot=0 status=sent original=50 reduced=25 restore=1').value;
+ assert.deepEqual(r,{slot:0,status:'sent',original:50,reduced:25,restoreSent:true});
+ const x=cleanControlTest({...r,raw:'secret',visual:'no'});assert.equal(x.visual,'no');assert.equal(x.restore_verified,false);assert.equal(x.raw,undefined);
+ assert.equal(parseFirmwareLine('TEST_SLOT 50 eligible=1 level=50 model=Ace 25c transport=sidus'),null);
 });

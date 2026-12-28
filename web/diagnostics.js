@@ -1,5 +1,5 @@
-import { CATALOG, isKnownCatalogModel, modelEvidence } from './catalog.js?v=0.5.0';
-export const WEB_VERSION = '0.5.0';
+import { CATALOG, isKnownCatalogModel, modelEvidence } from './catalog.js?v=0.6.0';
+export const WEB_VERSION = '0.6.0';
 export const BASE_COMMIT = '74f0b73364935a7013425aa1ff028c6d7789ff1b';
 export const SERVICES = [
   { id: '00001827-0000-1000-8000-00805f9b34fb', name: 'Mesh Provisioning', kind: 'mesh' },
@@ -10,7 +10,7 @@ export const SERVICES = [
   { id: '0000180f-0000-1000-8000-00805f9b34fb', name: 'Battery Service', kind: 'info' }
 ];
 export const SERVICE_IDS = SERVICES.map(s => s.id);
-export const COMMANDS = Object.freeze(['STATE','MESH STATUS','MESH SCAN ON','MESH SCAN LIST','MESH SCAN OFF']);
+export const COMMANDS = Object.freeze(['STATE','MESH STATUS','MESH SCAN ON','MESH SCAN LIST','MESH SCAN OFF','MESH TEST LIST']);
 const numeric = (obj, keys) => Object.fromEntries(keys.filter(k => typeof obj?.[k] === 'number' && Number.isFinite(obj[k])).map(k=>[k,obj[k]]));
 const TRANSPORTS = ['none','sidus','godox','nanlite-uart','nanlite-mesh','nanlite-mesh-full'];
 const BEARERS = ['PB-ADV','PB-GATT','BLE-UART','GATT','UART','-'];
@@ -201,6 +201,18 @@ export function parseFirmwareLine(line) {
       return {type,value};
     } catch {return {type:'invalid',value:type};}
   }
+  if ((m=line.match(/^TEST_CAP 1$/))) return {type:'test-cap',value:true};
+  if ((m=line.match(/^TEST_SLOT (\d+) eligible=([01]) level=(\d+) model=(.*?) transport=(\S+)$/))) {
+    const index=Number(m[1]),level=Number(m[3]);
+    if(index>=10||level>100||!TRANSPORTS.includes(m[5]))return null;
+    return {type:'test-slot',value:{index,eligible:m[2]==='1',level,model:isKnownCatalogModel(m[4])?m[4]:null,transport:m[5]}};
+  }
+  if(line==='TEST_LIST_END')return {type:'test-list-end',value:true};
+  if ((m=line.match(/^TEST_RESULT slot=(\d+) status=(sent|not_eligible|send_failed|restore_failed|state_changed) original=(\d+) reduced=(\d+) restore=([01])$/))) {
+    const slot=Number(m[1]),original=Number(m[3]),reduced=Number(m[4]);
+    if(slot>=10||original>100||reduced>100)return null;
+    return {type:'test-result',value:{slot,status:m[2],original,reduced,restoreSent:m[5]==='1'}};
+  }
   if ((m=line.match(/^SCAN_COUNT\s+(\d+)\s*$/))) return {type:'count',value:Number(m[1])};
   if ((m=line.match(/^SCAN_DEV\s+(\d+)\s/))) {
     const brand=(line.match(/\bbrand=(amaran|sidus|godox|nanlite|unknown|conflict)(?=\s|$)/i)||[])[1]?.toLowerCase()||'unknown';
@@ -231,8 +243,8 @@ export function makeReport({ble, firmware, brand='',series='',fixtureModel='',mo
   return {schema:3,diagnostic_mode:'deep',web_version:WEB_VERSION,source_base_commit:BASE_COMMIT,created_at:date.toISOString(),
     environment:{secure:!!environment.secure,web_bluetooth:!!environment.bluetooth,web_serial:!!environment.serial},
     declared_model_evidence:modelEvidence(brand,fixtureModel).status,declared_brand:sanitizeText(brand,64),declared_series:sanitizeText(series,64),declared_model:sanitizeText(fixtureModel||model,64),model_detail:sanitizeText(model,64),notes:sanitizeText(notes),firmware_label:sanitizeText(firmwareLabel,64),
-    browser_ble:{declared_at_connect:ble?.declaredAtConnect&&Object.hasOwn(CATALOG,ble.declaredAtConnect.brand)?{brand:ble.declaredAtConnect.brand,model:isKnownCatalogModel(ble.declaredAtConnect.model)?ble.declaredAtConnect.model:null}:null,selected:!!ble?.selected,connected:!!ble?.connected,ever_connected:!!ble?.everConnected,connect_ms:Number.isFinite(ble?.connectMs)?Math.round(ble.connectMs):null,services:mapped,protocol:classify(mapped).kind,identity:cleanIdentity(ble),probe_results:cleanProbes(ble?.probes),error:ble?.error?sanitizeText(ble.error,64):null},
-    firmware_serial:{opened:!!firmware?.opened,ever_opened:!!firmware?.everOpened,mesh:firmware?.mesh?numeric(firmware.mesh,['bt','cfg','prov','local','scan','tx','tx_err','rx','paired','online']):null,state:firmware?.state?safeState(firmware.state):null,scan_count:Number.isFinite(firmware?.count)?firmware.count:null,events:cleanFirmwareEvents(firmware?.events),scan_devices:(firmware?.devices||[]).map(d=>({index:d.index,brand:BRANDS.includes(d.brand)?d.brand:'unknown',model:isKnownCatalogModel(d.model)?d.model:null,bearer:BEARERS.includes(d.bearer)?d.bearer:'-',rssi:Number.isFinite(d.rssi)?d.rssi:null,pairable:typeof d.pairable==='boolean'?d.pairable:null,manual:typeof d.manual==='boolean'?d.manual:null,network:['same','other','-'].includes(d.network)?d.network:null,restore:typeof d.restore==='boolean'?d.restore:null,live_profile:d.live_profile&&Number.isInteger(d.live_profile.min_k)&&Number.isInteger(d.live_profile.max_k)&&d.live_profile.min_k>=1000&&d.live_profile.max_k<=20000&&d.live_profile.max_k>=d.live_profile.min_k&&[0,1,2].includes(d.live_profile.kind)?{min_k:d.live_profile.min_k,max_k:d.live_profile.max_k,kind:d.live_profile.kind}:null}))},
+    browser_ble:{declared_at_connect:ble?.declaredAtConnect&&Object.hasOwn(CATALOG,ble.declaredAtConnect.brand)?{brand:ble.declaredAtConnect.brand,model:isKnownCatalogModel(ble.declaredAtConnect.model)?ble.declaredAtConnect.model:null}:null,selected:!!ble?.selected,connected:!!ble?.connected,ever_connected:!!ble?.everConnected,connect_ms:Number.isFinite(ble?.connectMs)?Math.round(ble.connectMs):null,services:mapped,protocol:classify(mapped).kind,identity:cleanIdentity(ble),control_test:cleanControlTest(ble?.controlTest),probe_results:cleanProbes(ble?.probes),error:ble?.error?sanitizeText(ble.error,64):null},
+    firmware_serial:{control_test:cleanControlTest(firmware?.controlTest),opened:!!firmware?.opened,ever_opened:!!firmware?.everOpened,mesh:firmware?.mesh?numeric(firmware.mesh,['bt','cfg','prov','local','scan','tx','tx_err','rx','paired','online']):null,state:firmware?.state?safeState(firmware.state):null,scan_count:Number.isFinite(firmware?.count)?firmware.count:null,events:cleanFirmwareEvents(firmware?.events),scan_devices:(firmware?.devices||[]).map(d=>({index:d.index,brand:BRANDS.includes(d.brand)?d.brand:'unknown',model:isKnownCatalogModel(d.model)?d.model:null,bearer:BEARERS.includes(d.bearer)?d.bearer:'-',rssi:Number.isFinite(d.rssi)?d.rssi:null,pairable:typeof d.pairable==='boolean'?d.pairable:null,manual:typeof d.manual==='boolean'?d.manual:null,network:['same','other','-'].includes(d.network)?d.network:null,restore:typeof d.restore==='boolean'?d.restore:null,live_profile:d.live_profile&&Number.isInteger(d.live_profile.min_k)&&Number.isInteger(d.live_profile.max_k)&&d.live_profile.min_k>=1000&&d.live_profile.max_k<=20000&&d.live_profile.max_k>=d.live_profile.min_k&&[0,1,2].includes(d.live_profile.kind)?{min_k:d.live_profile.min_k,max_k:d.live_profile.max_k,kind:d.live_profile.kind}:null}))},
     limitations:['Browser GATT connection is not proof of firmware or proprietary control.','Firmware discovery does not prove pairing or command success.','No raw logs, Bluetooth device names or addresses exported automatically.']
   };
 }
@@ -243,6 +255,24 @@ export function uartReadBrightness(seq) {
   const frame=Uint8Array.from([0xfa,0x55,0,17,1,seq&255,1,1,1,0,0,0,0,0,0,13,10]);
   const checksum=(frame.slice(0,13).reduce((a,b)=>a+b,1))&65535;
   frame[13]=checksum>>8;frame[14]=checksum&255;return frame;
+}
+// Exact native NANLITE_OPT_BRIGHTNESS write, only called by explicit dim/restore UI.
+export function uartWriteBrightness(seq,pct){
+ if(!Number.isInteger(pct)||pct<1||pct>100)throw Error('invalid level');
+ const frame=Uint8Array.from([0xfa,0x55,0,17,1,seq&255,4,1,1,0,pct,0,4,0,0,13,10]);
+ const checksum=(frame.slice(0,13).reduce((a,b)=>a+b,1))&65535;
+ frame[13]=checksum>>8;frame[14]=checksum&255;return frame;
+}
+export function dimLevel(original){return Number.isInteger(original)&&original>=2&&original<=100?Math.floor(original/2):null}
+export function cleanControlTest(t){
+ if(!t)return null;
+ const out={status:['sent','not_eligible','send_failed','restore_failed','state_changed','verified','unconfirmed','timeout'].includes(t.status)?t.status:'unconfirmed',
+ original:Number.isInteger(t.original)&&t.original>=0&&t.original<=100?t.original:null,
+ reduced:Number.isInteger(t.reduced)&&t.reduced>=0&&t.reduced<=100?t.reduced:null,
+ restore_sent:!!t.restoreSent,restore_verified:!!t.restoreVerified,dim_verified:!!t.dimVerified,
+ visual:['yes','no'].includes(t.visual)?t.visual:null};
+ if(Number.isInteger(t.slot)&&t.slot>=0&&t.slot<10)out.slot=t.slot;
+ return out;
 }
 export const hex = bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
 export function validateBrightnessResponse(bytes,seq){

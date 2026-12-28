@@ -9,3 +9,5 @@
 .identity-grid dd{font-size:14px;line-height:1.45;font-weight:600;margin:0 0 6px;overflow-wrap:anywhere}
 .identity-grid small{font-size:11px;line-height:1.4;overflow-wrap:anywhere}
 @media(max-width:620px){.identity-grid{grid-template-columns:1fr}}
+
+.control-test{border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:14px;margin-top:14px;background:rgba(255,255,255,.025)}.control-test h3{margin:0 0 6px}.control-test p{font-size:12px;margin:0 0 8px}.control-test [hidden]{display:none!important}

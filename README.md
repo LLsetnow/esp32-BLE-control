@@ -73,7 +73,7 @@
 
 ## Web 蓝牙诊断
 
-[打开 BLE Lighting Lab](https://blecontrol.akai.ink/)：提供网页 BLE 直连和 USB 真实固件深度诊断、厂商 / 系列 / 型号三级目录、脱敏 JSON 导出。详细用法和测试见 [web/README.md](web/README.md)。不自动配对、控灯或烧录；诊断结果不代表真机控制通过。
+[打开 BLE Lighting Lab](https://blecontrol.akai.ink/)：提供网页 BLE 直连和 USB 真实固件深度诊断、厂商 / 系列 / 型号三级目录、脱敏 JSON 导出。详细用法和测试见 [web/README.md](web/README.md)。不自动配对、控灯或烧录；可显式执行一次降亮度并恢复的测试，详见 Web 文档。诊断结果不代表真机控制通过。
 
 ## 南光 Nanlite / NANLUX 实验性适配
 
@@ -98,6 +98,7 @@
 ### 串口检查
 
 - `MESH SCAN LIST` 显示品牌、承载和可配对状态。`MESH PAIR <序号>` 使用列表中的实际承载。Mesh 配对会更改灯具的入网状态，只应在确认目标后进行。
+- `MESH TEST LIST` 返回符合单次降亮度测试条件的已配对灯位，`MESH TEST PULSE <slot>` 仅对最近有亮度反馈、在线且已点亮的指定连续光灯具执行一次降亮并恢复。回执不是物理确认，绝不自动配对。
 - `MESH SLOTS`、`STATE` 显示当前传输类型。`MESH POLL` 请求状态。`MESH NANLITE MODEL <灯位> <型号或 generic>` 修改已保存的控制配置。
 - `MESH NANLITE <空灯位> uart <公共 MAC> [型号]` 和 `MESH NANLITE <空灯位> mesh <单播地址> [型号]` 仅登记地址。后者需要灯具已经绑定本控制台网络和应用密钥。重复地址、已占用灯位和无效型号会被拒绝。日志中含地址，请先脱敏。
 

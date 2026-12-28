@@ -22,7 +22,7 @@ python3 -m http.server 8787 --bind 127.0.0.1 --directory web
 
 ## 模式 B：实际 ESP32 固件测试
 
-将刷入控灯固件的 ESP32-S3 通过 USB 连接电脑。先关闭其他串口监视器，避免抢占串口。选择设备后以 115200 baud 连接；默认自动执行 STATE、MESH STATUS、MESH SCAN ON / LIST / OFF；扫描收集约 6 秒，并在结束时请求停止。仍可单项复查。此路径调用原固件调试接口，没有复制或假造固件协议。网页不自动配对、烧录、设置密钥或控制灯光。固件不支持对应命令时请报告版本/错误。
+将刷入控灯固件的 ESP32-S3 通过 USB 连接电脑。先关闭其他串口监视器，避免抢占串口。选择设备后以 115200 baud 连接；默认自动执行 STATE、MESH STATUS、MESH SCAN ON / LIST / OFF；扫描收集约 6 秒，并在结束时请求停止。仍可单项复查。此路径调用原固件调试接口，没有复制或假造固件协议。网页不自动配对、烧录、设置密钥或控制灯光；v0.6.0 可由用户单独主动触发受限控灯验证。固件不支持对应命令时请报告版本/错误。
 
 ## 报告与测试范围
 
@@ -83,3 +83,10 @@ sudo -u blecontrol python3 /srv/blecontrol/report_server.py export
 - 用户选择设备后，若存在实验性的 `watchAdvertisements` 接口，短暂监听该设备的广播；只提取已允许的服务 UUID、Sidus 产品码与协议格式线索。浏览器无法访问并核实真实蓝牙地址，因此 Mesh Provisioning 产品码只标为候选，不能等同原生固件的完整校验；普通 Mesh Proxy / SLCK Light 不能证明 ACE 子型号。未知型号或证据冲突明确显示待确认。
 - 参考 [Bluetooth SIG DIS](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/DIS_v1.2/out/en/index-en.html) 和 [Web Bluetooth 接口](https://webbluetoothcg.github.io/web-bluetooth/)。具体 Sidus 产品码表与 native C profile 在单元测试中核对。不会上传广播原始值、MAC 后缀、Network ID、设备名或密钥。
 - 报告 schema 3 向后兼容：新增 `browser_ble.identity`，私有接收服务同步白名单和版本验证。已配对设备可能只广播代理服务；没有 DIS 或广播监听的浏览器仍可通过 USB 固件诊断。
+
+
+## v0.6.0 单次控制验证（显式操作）
+
+- 网页直连：仅测试者在连接前明确选择 PavoTube II 6C 且原有 UART 亮度回读成功时，开放「测试一次变暗并恢复」。先新读实际亮度，当前亮度 2–100% 才发送一次降至一半的指令，约 700ms 后恢复。若第一次发送未确认，也尝试恢复；通过真实回读分别标记降亮和恢复是否确认。若断线导致恢复未确认，应使用原控制器恢复。不会向通用 Mesh GATT 服务写入任意控制报文。
+- USB 真实固件：需要包含 `MESH TEST LIST` / `MESH TEST PULSE <slot>` 的固件。浏览器列出已配对灯位；只有指定的最近有亮度反馈、在线且原本点亮的连续光灯位才可测试。固件要求总控 100%、未熄灯、未扫描或配网，无 FX 或闪光灯模式。原始输出取本机最近状态；只降低，随后尝试恢复，无配对修改。如控制状态在测试期间被更改，避免用旧值覆盖新状态。回执仅表示发送结果，真实灯光变化需用户目视确认。
+- 用户可选择“看到了变化 / 没看到变化”，结果进入脱敏报告 `control_test`；不记录原始写入帧或身份密钥。模拟测试覆盖无自动写入、成功降亮与恢复、模糊发送失败后恢复及明确的固件测试命令。尚需真机确认。请勿直视灯具、不要在拍摄中测试、不要关闭网页或断开设备。

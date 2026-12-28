@@ -73,6 +73,8 @@ INFO_STATUS=fixed("ok","unavailable","timeout","skipped")
 ID_BRAND=nullable(fixed("Amaran 艾蒙拉","Godox 神牛","Nanlite 南光","NANLUX 南光专业影视"))
 def product_code(x): return x if isinstance(x,str) and re.fullmatch(r"[0-9A-Z]{5}",x) else fail()
 def firmware_version(x): return x if isinstance(x,str) and re.fullmatch(r"[vV]?\d{1,4}(?:[._-]\d{1,6}){1,4}(?:[- ](?:beta|alpha|rc)\d{0,3})?",x,re.I) else fail()
+CONTROL_TEST=obj({"status":fixed("sent","not_eligible","send_failed","restore_failed","state_changed","verified","unconfirmed","timeout"),
+  "original":NUMBER,"reduced":NUMBER,"restore_sent":boolean,"restore_verified":boolean,"dim_verified":boolean,"visual":nullable(fixed("yes","no")),"slot":integer})
 IDENTITY=obj({"status":fixed("device-reported","candidate","reported-unmapped","brand-only","conflict","unknown"),
     "brand":ID_BRAND,"model":nullable(field_text),"source":fixed("device-information","device-name","advertised-name","sidus-product-code","manufacturer-info","sidus-hint","conflict","none"),
     "device_information":obj({"model_status":INFO_STATUS,"manufacturer_status":INFO_STATUS,"firmware_status":INFO_STATUS,
@@ -88,9 +90,9 @@ REPORT = obj({"schema":integer,"diagnostic_mode":fixed("deep"),"web_version":fie
     "model_detail":field_text,"notes":lambda x:field_text(x,500),"firmware_label":field_text,
     "browser_ble":obj({"declared_at_connect":nullable(obj({"brand":field_text,"model":nullable(field_text)})),
       "selected":boolean,"connected":boolean,"ever_connected":boolean,"connect_ms":NUMBER,"services":arr(SERVICES,16),
-      "protocol":fixed("uart","mesh","mesh-feasy","ambiguous","unknown"),"identity":IDENTITY,"probe_results":arr(PROBE,12),"error":nullable(field_text)}),
-    "firmware_serial":obj({"opened":boolean,"ever_opened":boolean,"mesh":nullable(obj({k:NUMBER for k in ("bt","cfg","prov","local","scan","tx","tx_err","rx","paired","online")})),
-      "state":nullable(STATE),"scan_count":NUMBER,"events":arr(obj({"command":fixed("STATE","MESH STATUS","MESH SCAN ON","MESH SCAN LIST","MESH SCAN OFF"),
+      "protocol":fixed("uart","mesh","mesh-feasy","ambiguous","unknown"),"identity":IDENTITY,"control_test":nullable(CONTROL_TEST),"probe_results":arr(PROBE,12),"error":nullable(field_text)}),
+    "firmware_serial":obj({"control_test":nullable(CONTROL_TEST),"opened":boolean,"ever_opened":boolean,"mesh":nullable(obj({k:NUMBER for k in ("bt","cfg","prov","local","scan","tx","tx_err","rx","paired","online")})),
+      "state":nullable(STATE),"scan_count":NUMBER,"events":arr(obj({"command":fixed("STATE","MESH STATUS","MESH SCAN ON","MESH SCAN LIST","MESH SCAN OFF","MESH TEST LIST"),
         "status":fixed("sent","ok","error","timeout"),"at_ms":NUMBER}),30),"scan_devices":arr(SCAN,128)}),
     })
 def validate(payload):

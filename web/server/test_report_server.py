@@ -34,6 +34,10 @@ class IngestionTests(unittest.TestCase):
         self.assertNotIn("raw_model",result["device_information"])
         p["report"]["browser_ble"]["identity"]["device_information"]["firmware"]="PRIVATE_SERIAL"
         with self.assertRaises(ValueError):server.validate(p)
+    def test_control_result_only_not_raw_commands(self):
+        p=payload();p["report"]["browser_ble"]["control_test"]={"status":"verified","original":50,"reduced":25,"restore_sent":True,"restore_verified":True,"dim_verified":True,"visual":"yes","raw_write":"secret"}
+        r=server.validate(p)["browser_ble"]["control_test"]
+        self.assertTrue(r["restore_verified"]);self.assertNotIn("raw_write",r)
     def test_storage_private_and_cap(self):
         with tempfile.TemporaryDirectory() as d,patch.object(server,"DB",Path(d)/"reports.sqlite3"),patch.object(server,"MAX_REPORTS",1):
             rid=server.store(server.validate(payload()))

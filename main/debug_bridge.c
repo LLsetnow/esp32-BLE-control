@@ -1,4 +1,5 @@
 #include "debug_bridge.h"
+#include "ble_mock_driver.h"
 #include "amaran_mesh.h"
 #include "nanlite_gatt.h"
 #include <ctype.h>
@@ -217,6 +218,32 @@ static void handle_mesh_cmd(const char *arg) {
             st.node_addr, (unsigned long)st.iv_index,
             (unsigned long)st.tx_count, (unsigned long)st.tx_err_count, (unsigned long)st.rx_snoop_count,
             console_model_get_paired_count(), slots_json);
+        return;
+    }
+
+    if (strcmp(arg, "TEST LIST") == 0) {
+        debug_reply("TEST_CAP 1\n");
+        for (unsigned i = 0; i < FIXTURE_COUNT; ++i) {
+            const fixture_t *f = &g_console.fixtures[i];
+            if (!f->paired) continue;
+            const amaran_profile_t *p = fixture_profile(f);
+            debug_reply("TEST_SLOT %u eligible=%d level=%u model=%s transport=%s\n",
+                        i, ble_driver_can_test_pulse(i), f->intensity,
+                        p && p->name[0] ? p->name : "-", slot_transport(i));
+        }
+        debug_reply("TEST_LIST_END\n");
+        return;
+    }
+    if (strncmp(arg, "TEST PULSE ", 11) == 0) {
+        unsigned slot;
+        char extra;
+        if (sscanf(arg + 11, "%u%c", &slot, &extra) != 1 || slot >= FIXTURE_COUNT) {
+            debug_reply("ERR:MESH_TEST_SLOT\n");
+            return;
+        }
+        ble_test_pulse_result_t r = ble_driver_test_pulse(slot);
+        debug_reply("TEST_RESULT slot=%u status=%s original=%u reduced=%u restore=%d\n",
+                    slot,r.status,r.original,r.reduced,r.restore_sent);
         return;
     }
 
