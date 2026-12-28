@@ -182,6 +182,7 @@ static void lvgl_ui_task(void *arg) {
     lv_indev_set_display(s_indev, s_disp);
     lv_indev_set_read_cb(s_indev, lvgl_touch_read_cb);
     lv_timer_set_period(lv_indev_get_read_timer(s_indev), 10);
+    lv_indev_set_scroll_limit(s_indev, 6);
     // Step buttons repeat after a short hold. Scene saving has its own 1.2 s timer.
     lv_indev_set_long_press_time(s_indev, 350);
     lv_indev_set_long_press_repeat_time(s_indev, 90);

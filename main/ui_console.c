@@ -352,6 +352,20 @@ static int32_t s_mixer_scroll_x = 0;
 static lv_obj_t *s_settings_list = NULL;
 static int32_t s_settings_list_scroll_y = 0;
 
+// Shared PSRAM RGB565 scroll atlas: blits a single opaque texture during active scroll
+// (avoids re-rasterizing ~100 rounded-border widgets per frame on ESP32-S3).
+#define SCROLL_ATLAS_MAX_BYTES (1256u * 436u * 2u)
+static uint8_t *s_scroll_atlas_mem = NULL;
+static lv_draw_buf_t s_scroll_atlas_buf;
+static lv_timer_t *s_scroll_warm_timer = NULL;
+static struct {
+    lv_obj_t *scroller;
+    lv_obj_t *live_box;
+    lv_obj_t *snap_img;
+    bool dirty;
+    bool active;
+} s_scroll_cache;
+
 // Mixer fader gesture disambiguation: horizontal swipe scrolls channels; vertical drag adjusts fader
 static struct {
     lv_obj_t *track;
@@ -401,6 +415,97 @@ static void on_mixer_strips_scroll(lv_event_t *e) {
 static void on_settings_list_scroll(lv_event_t *e) {
     lv_obj_t *obj = lv_event_get_target(e);
     if (obj == s_settings_list) s_settings_list_scroll_y = lv_obj_get_scroll_y(obj);
+}
+
+static bool scroll_cache_capture_now(void) {
+    if (!s_scroll_atlas_mem || !s_scroll_cache.live_box || !s_scroll_cache.snap_img) return false;
+    if (s_scroll_cache.active) return true;
+    lv_obj_update_layout(s_scroll_cache.live_box);
+    if (lv_snapshot_take_to_draw_buf(s_scroll_cache.live_box, LV_COLOR_FORMAT_RGB565,
+                                     &s_scroll_atlas_buf) != LV_RESULT_OK) {
+        return false;
+    }
+    s_scroll_cache.dirty = false;
+    return true;
+}
+
+static void scroll_cache_warm_cb(lv_timer_t *t) {
+    (void)t;
+    s_scroll_warm_timer = NULL;
+    if (!s_scroll_cache.dirty || s_scroll_cache.active) return;
+    lv_indev_t *touch = lv_indev_get_next(NULL);
+    if (touch && lv_indev_get_state(touch) == LV_INDEV_STATE_PRESSED) {
+        s_scroll_warm_timer = lv_timer_create(scroll_cache_warm_cb, 120, NULL);
+        lv_timer_set_repeat_count(s_scroll_warm_timer, 1);
+        return;
+    }
+    scroll_cache_capture_now();
+}
+
+static void scroll_cache_schedule_warm(uint32_t delay_ms) {
+    if (!s_scroll_atlas_mem || !s_scroll_cache.scroller) return;
+    if (s_scroll_warm_timer) {
+        lv_timer_delete(s_scroll_warm_timer);
+        s_scroll_warm_timer = NULL;
+    }
+    s_scroll_warm_timer = lv_timer_create(scroll_cache_warm_cb, delay_ms, NULL);
+    lv_timer_set_repeat_count(s_scroll_warm_timer, 1);
+}
+
+static void scroll_cache_invalidate(void) {
+    if (!s_scroll_cache.scroller) return;
+    s_scroll_cache.dirty = true;
+    if (!s_scroll_cache.active) {
+        scroll_cache_schedule_warm(140);
+    }
+}
+
+static void on_snap_draw_main(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    if (!layer || !s_scroll_atlas_mem || !s_scroll_atlas_buf.header.w || !s_scroll_atlas_buf.header.h) return;
+    lv_area_t coords;
+    lv_obj_get_coords(obj, &coords);
+    lv_draw_image_dsc_t dsc;
+    lv_draw_image_dsc_init(&dsc);
+    dsc.src = &s_scroll_atlas_buf;
+    dsc.opa = LV_OPA_COVER;
+    dsc.image_area = coords;
+    lv_draw_image(layer, &dsc, &coords);
+    lv_event_stop_processing(e);
+}
+
+static void on_scroll_cache_begin(lv_event_t *e) {
+    lv_obj_t *scroller = lv_event_get_target(e);
+    if (scroller != s_scroll_cache.scroller || !s_scroll_atlas_mem || s_scroll_cache.active) return;
+    if (s_scroll_cache.dirty && !scroll_cache_capture_now()) return;
+    lv_obj_set_hidden(s_scroll_cache.snap_img, false);
+    lv_obj_set_hidden(s_scroll_cache.live_box, true);
+    s_scroll_cache.active = true;
+}
+
+static void on_scroll_cache_end(lv_event_t *e) {
+    lv_obj_t *scroller = lv_event_get_target(e);
+    if (scroller != s_scroll_cache.scroller || !s_scroll_cache.active) return;
+    lv_obj_set_hidden(s_scroll_cache.live_box, false);
+    lv_obj_set_hidden(s_scroll_cache.snap_img, true);
+    s_scroll_cache.active = false;
+    if (s_scroll_cache.dirty) {
+        scroll_cache_schedule_warm(100);
+    }
+}
+
+static void scroll_cache_attach(lv_obj_t *scroller, lv_obj_t *live_box, lv_obj_t *snap_img) {
+    if (!s_scroll_atlas_mem) return;
+    s_scroll_cache.scroller = scroller;
+    s_scroll_cache.live_box = live_box;
+    s_scroll_cache.snap_img = snap_img;
+    s_scroll_cache.dirty = true;
+    s_scroll_cache.active = false;
+    lv_obj_add_event_cb(snap_img, on_snap_draw_main, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
+    lv_obj_add_event_cb(scroller, on_scroll_cache_begin, LV_EVENT_SCROLL_BEGIN, NULL);
+    lv_obj_add_event_cb(scroller, on_scroll_cache_end, LV_EVENT_SCROLL_END, NULL);
+    scroll_cache_schedule_warm(40);
 }
 
 static void configure_scroll_container(lv_obj_t *obj, lv_dir_t dir, lv_event_cb_t scroll_cb) {
@@ -468,6 +573,13 @@ static void clear_page_refs(void) {
     s_ctrl_list = NULL;
     s_mixer_strips = NULL;
     s_settings_list = NULL;
+    if (s_scroll_warm_timer) {
+        lv_timer_delete(s_scroll_warm_timer);
+        s_scroll_warm_timer = NULL;
+    }
+    memset(&s_scroll_cache, 0, sizeof(s_scroll_cache));
+    s_scroll_atlas_buf.header.w = 0;
+    s_scroll_atlas_buf.header.h = 0;
     s_fader_drag.track = NULL;
     s_fader_drag.locked_vert = false;
     s_fader_drag.aborted = false;
@@ -608,6 +720,9 @@ static void sync_card_preview(const fixture_t *f) {
         fixture_get_summary(f, online, buf, sizeof(buf));
         lv_label_set_text(s_card_metas[f->id], buf);
     }
+    if (s_ctrl_list && s_scroll_cache.scroller == s_ctrl_list) {
+        scroll_cache_invalidate();
+    }
 }
 
 static void format_int_display(const fixture_t *f, char *buf, size_t len) {
@@ -632,6 +747,9 @@ static void after_page_draw(lv_event_t *e) {
         s_selection_pending = false;
         for (int i = 0; i < FIXTURE_COUNT; ++i) {
             if (s_cards[i]) lv_obj_set_checked(s_cards[i], i == g_console.selected_fixture_id);
+        }
+        if (s_ctrl_list && s_scroll_cache.scroller == s_ctrl_list) {
+            scroll_cache_invalidate();
         }
     }
 }
@@ -1442,6 +1560,13 @@ static void render_control_page(void) {
     fixture_t *sel = &g_console.fixtures[g_console.selected_fixture_id];
 
     // --- Left Fixture List (240 x 436, vertically scrollable for up to 10 fixtures) ---
+    fixture_list_t fixtures = console_model_fixture_list();
+    bool has_add = (paired_cnt < FIXTURE_COUNT);
+    int total_items = fixtures.count + (has_add ? 1 : 0);
+    int32_t content_h = 16 + fixtures.count * 78 + (has_add ? 44 : 0) +
+                        (total_items > 1 ? (total_items - 1) * 7 : 0);
+    if (content_h < 436) content_h = 436;
+
     lv_obj_t *list = lv_obj_create(s_content);
     style_clean_box(list);
     s_ctrl_list = list;
@@ -1449,15 +1574,21 @@ static void render_control_page(void) {
     lv_obj_set_size(list, 240, 436);
     lv_obj_set_style_bg_color(list, COL_BG_LIST, 0);
     lv_obj_set_style_bg_opa(list, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(list, 1, 0);
-    lv_obj_set_style_border_side(list, LV_BORDER_SIDE_RIGHT, 0);
-    lv_obj_set_style_border_color(list, COL_BORDER, 0);
-    lv_obj_set_style_pad_all(list, 8, 0);
-    lv_obj_set_style_pad_row(list, 7, 0);
-    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
     configure_scroll_container(list, LV_DIR_VER, on_ctrl_list_scroll);
 
-    fixture_list_t fixtures = console_model_fixture_list();
+    lv_obj_t *list_box = lv_obj_create(list);
+    style_clean_box(list_box);
+    lv_obj_set_pos(list_box, 0, 0);
+    lv_obj_set_size(list_box, 240, content_h);
+    lv_obj_set_style_bg_color(list_box, COL_BG_LIST, 0);
+    lv_obj_set_style_bg_opa(list_box, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(list_box, 1, 0);
+    lv_obj_set_style_border_side(list_box, LV_BORDER_SIDE_RIGHT, 0);
+    lv_obj_set_style_border_color(list_box, COL_BORDER, 0);
+    lv_obj_set_style_pad_all(list_box, 8, 0);
+    lv_obj_set_style_pad_row(list_box, 7, 0);
+    lv_obj_set_flex_flow(list_box, LV_FLEX_FLOW_COLUMN);
+
     for (int row = 0; row < fixtures.count; ++row) {
         int i = fixtures.slots[row];
         fixture_t *f = &g_console.fixtures[i];
@@ -1465,7 +1596,7 @@ static void render_control_page(void) {
         bool is_sel = (f->id == sel->id);
         bool pwr_on = online && f->on && !g_console.blackout;
 
-        lv_obj_t *card = lv_obj_create(list);
+        lv_obj_t *card = lv_obj_create(list_box);
         style_clean_box(card);
         lv_obj_set_size(card, 223, 78);
         s_cards[i] = card;
@@ -1534,8 +1665,8 @@ static void render_control_page(void) {
         lv_obj_center(pwr_ico);
     }
 
-    if (paired_cnt < FIXTURE_COUNT) {
-        lv_obj_t *add_card = lv_obj_create(list);
+    if (has_add) {
+        lv_obj_t *add_card = lv_obj_create(list_box);
         style_clean_box(add_card);
         lv_obj_set_size(add_card, 223, 44);
         lv_obj_set_style_bg_color(add_card, COL_BG_BAR, 0);
@@ -1551,6 +1682,17 @@ static void render_control_page(void) {
         lv_obj_set_style_text_font(al, &ui_font_14, 0);
         lv_obj_set_style_text_color(al, COL_TEXT_MUTED, 0);
         lv_obj_center(al);
+    }
+
+    if (content_h > 436) {
+        lv_obj_t *snap = lv_obj_create(list);
+        style_clean_box(snap);
+        lv_obj_set_pos(snap, 0, 0);
+        lv_obj_set_size(snap, 240, content_h);
+        lv_obj_set_style_bg_opa(snap, LV_OPA_COVER, 0);
+        lv_obj_set_clickable(snap, false);
+        lv_obj_set_hidden(snap, true);
+        scroll_cache_attach(list, list_box, snap);
     }
 
     if (s_ctrl_list_scroll_y > 0) {
@@ -2329,6 +2471,9 @@ static void on_mixer_fader_touch(lv_event_t *e) {
         snprintf(act, sizeof(act), "推子台亮度 %u%% (实出 %u%%)", val, eff);
         ble_mock_emit_fixture(f, act, fid);
     }
+    if (s_mixer_strips && s_scroll_cache.scroller == s_mixer_strips) {
+        scroll_cache_invalidate();
+    }
 }
 
 static void on_mixer_pwr_click(lv_event_t *e) {
@@ -2367,6 +2512,9 @@ static void on_master_fader_touch(lv_event_t *e) {
 
     update_header_ui();
     sync_all_mixer_eff_ui(e);
+    if (s_mixer_strips && s_scroll_cache.scroller == s_mixer_strips) {
+        scroll_cache_invalidate();
+    }
     ble_mock_emit_master(val, false);
 }
 
@@ -2421,6 +2569,9 @@ static void render_mixer_page(void) {
     }
 
     bool scaled = (g_console.master_dimmer < 100);
+    int32_t content_w = 16 + fixtures.count * 118 +
+                        (fixtures.count > 1 ? (fixtures.count - 1) * 6 : 0);
+    if (content_w < 644) content_w = 644;
 
     // Horizontally scrollable channel strip container (left of amber divider at x=648)
     lv_obj_t *strips = lv_obj_create(s_content);
@@ -2428,14 +2579,23 @@ static void render_mixer_page(void) {
     s_mixer_strips = strips;
     lv_obj_set_pos(strips, 0, 0);
     lv_obj_set_size(strips, 644, 436);
-    lv_obj_set_style_pad_left(strips, 8, 0);
-    lv_obj_set_style_pad_right(strips, 8, 0);
-    lv_obj_set_style_pad_top(strips, 10, 0);
-    lv_obj_set_style_pad_bottom(strips, 10, 0);
-    lv_obj_set_style_pad_column(strips, 6, 0);
-    lv_obj_set_flex_flow(strips, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(strips, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_bg_color(strips, COL_BG_SCREEN, 0);
+    lv_obj_set_style_bg_opa(strips, LV_OPA_COVER, 0);
     configure_scroll_container(strips, LV_DIR_HOR, on_mixer_strips_scroll);
+
+    lv_obj_t *live_row = lv_obj_create(strips);
+    style_clean_box(live_row);
+    lv_obj_set_pos(live_row, 0, 0);
+    lv_obj_set_size(live_row, content_w, 436);
+    lv_obj_set_style_bg_color(live_row, COL_BG_SCREEN, 0);
+    lv_obj_set_style_bg_opa(live_row, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_left(live_row, 8, 0);
+    lv_obj_set_style_pad_right(live_row, 8, 0);
+    lv_obj_set_style_pad_top(live_row, 10, 0);
+    lv_obj_set_style_pad_bottom(live_row, 10, 0);
+    lv_obj_set_style_pad_column(live_row, 6, 0);
+    lv_obj_set_flex_flow(live_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(live_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 
     // Sort columns only. Fader references and input events use the original slot.
     for (int col = 0; col < fixtures.count; ++col) {
@@ -2448,7 +2608,7 @@ static void render_mixer_page(void) {
         lv_color_t dot_col = online ? lv_color_hex(fixture_get_color24(f, false)) : COL_BORDER;
         bool pwr_on = online && f->on && !g_console.blackout;
 
-        lv_obj_t *strip = lv_obj_create(strips);
+        lv_obj_t *strip = lv_obj_create(live_row);
         style_clean_box(strip);
         lv_obj_set_size(strip, 118, 416);
         lv_obj_set_style_bg_color(strip, COL_BG_CARD, 0);
@@ -2470,6 +2630,7 @@ static void render_mixer_page(void) {
         lv_obj_set_style_pad_row(top, 3, 0);
 
         lv_obj_t *nl = create_fixture_name_label(top, f, 106, &ui_font_12);
+        lv_label_set_long_mode(nl, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_align(nl, LV_TEXT_ALIGN_CENTER, 0);
         if (!online) lv_obj_set_style_text_color(nl, COL_TEXT_DIM, 0);
 
@@ -2537,13 +2698,18 @@ static void render_mixer_page(void) {
         s_mix_fill[i] = bf;
 
         if (online && !is_flash) {
+            // Pre-blend 150/255 over #282C36 so the effective fill draws opaque without alpha blending.
+            uint32_t c24 = fixture_get_color24(f, false);
+            uint32_t er = (((c24 >> 16) & 0xFF) * 150u + 0x28u * 105u) / 255u;
+            uint32_t eg = (((c24 >> 8)  & 0xFF) * 150u + 0x2Cu * 105u) / 255u;
+            uint32_t eb = ((c24         & 0xFF) * 150u + 0x36u * 105u) / 255u;
             lv_obj_t *ef = lv_obj_create(tr);
             style_clean_box(ef);
             lv_obj_set_size(ef, 52, (eff * FADER_H) / 100);
             lv_obj_align(ef, LV_ALIGN_BOTTOM_LEFT, 0, 0);
             lv_obj_set_style_radius(ef, 8, 0);
-            lv_obj_set_style_bg_color(ef, dot_col, 0);
-            lv_obj_set_style_bg_opa(ef, 150, 0);
+            lv_obj_set_style_bg_color(ef, lv_color_hex((er << 16) | (eg << 8) | eb), 0);
+            lv_obj_set_style_bg_opa(ef, LV_OPA_COVER, 0);
             lv_obj_set_style_border_width(ef, 2, 0);
             lv_obj_set_style_border_side(ef, LV_BORDER_SIDE_TOP, 0);
             lv_obj_set_style_border_color(ef, dot_col, 0);
@@ -2580,6 +2746,17 @@ static void render_mixer_page(void) {
         lv_obj_set_style_text_font(bl, &ui_font_14, 0);
         lv_obj_set_style_text_color(bl, pwr_on ? COL_GREEN : COL_TEXT_DIM, 0);
         lv_obj_center(bl);
+    }
+
+    if (content_w > 644) {
+        lv_obj_t *snap = lv_obj_create(strips);
+        style_clean_box(snap);
+        lv_obj_set_pos(snap, 0, 0);
+        lv_obj_set_size(snap, content_w, 436);
+        lv_obj_set_style_bg_opa(snap, LV_OPA_COVER, 0);
+        lv_obj_set_clickable(snap, false);
+        lv_obj_set_hidden(snap, true);
+        scroll_cache_attach(strips, live_row, snap);
     }
 
     if (s_mixer_scroll_x > 0) {
@@ -3568,6 +3745,8 @@ static void render_settings_page(void) {
         s_settings_list = node_list;
         lv_obj_set_pos(node_list, 0, 30);
         lv_obj_set_size(node_list, 351, 294);
+        lv_obj_set_style_bg_color(node_list, COL_BG_CARD, 0);
+        lv_obj_set_style_bg_opa(node_list, LV_OPA_COVER, 0);
         lv_obj_set_flex_flow(node_list, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_style_pad_row(node_list, 7, 0);
         lv_obj_set_style_pad_right(node_list, 4, 0);
@@ -3736,6 +3915,14 @@ void ui_console_init(void) {
     static const lv_style_prop_t props[] = {LV_STYLE_BG_COLOR, LV_STYLE_BORDER_COLOR, 0};
     lv_style_transition_dsc_init(&s_feedback, props, lv_anim_path_ease_out, 115, 0, NULL);
     init_gradient_textures();
+    if (!s_scroll_atlas_mem) {
+        s_scroll_atlas_mem = heap_caps_aligned_alloc(64, SCROLL_ATLAS_MAX_BYTES,
+                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_scroll_atlas_mem) {
+            lv_draw_buf_init(&s_scroll_atlas_buf, 1256, 436, LV_COLOR_FORMAT_RGB565,
+                             LV_STRIDE_AUTO, s_scroll_atlas_mem, SCROLL_ATLAS_MAX_BYTES);
+        }
+    }
 
     s_root = lv_screen_active();
     style_clean_box(s_root);
