@@ -51,6 +51,20 @@ cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_fixture_status.c -o /tmp/tes
 /tmp/test_fixture_status
 ```
 
+## 屏幕刷新与操作反馈
+
+800×480 屏幕使用 20 MHz 像素时钟，每行 820 个时钟、每帧 500 行，扫描频率约 48.8 Hz。LVGL 每 10 毫秒轮询触控，按需刷新。在复用前一块帧缓冲区前等待硬件完成读取。切灯和切换调光模式只重建右侧面板。
+
+导航下划线、灯具选中状态、加减键、滑块、推子和提示条使用局部过渡。拖动时直接跟随触点，动画只修改画面，不发送额外蓝牙指令。
+
+用串口工具采样，测量期间可在板上拖动滑块。静止画面的 UI 帧率可以为零。串口 `STATE` 中的 `vsync`、`frames`、`flips` 和 `reads` 分别记录屏幕扫描、缓冲区读取完成、界面提交和触控轮询的累计次数。`timeouts` 记录等待换帧超时的次数。
+
+```sh
+python3 tools/debug_console.py --port "$SERIAL_PORT" --refresh 5
+```
+
+已有 `sdkconfig` 的工程请核对 `CONFIG_COMPILER_OPTIMIZATION_PERF=y` 和 `CONFIG_LV_USE_CLIB_STRING=y`，确保使用与本次验证相同的性能配置。
+
 ## 构建与烧录
 
 实机固件使用 ESP-IDF v6.1.1 和 LVGL 9.6.0 验证。激活 ESP-IDF 工具环境，接入开发板，并将 `SERIAL_PORT` 设为开发板的 USB 串口。
