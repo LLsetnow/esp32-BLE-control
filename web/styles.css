@@ -2,3 +2,10 @@
 @media(max-width:860px){.shell{width:calc(100% - 32px)}.workspace{grid-template-columns:1fr}.hero{padding-top:28px}.wide{display:none}.header-divider,.brand .small{display:none}.main-panel{padding:18px}.version{display:none}.steps>div{padding:8px;gap:4px}.steps span{font-size:11px}}@media(max-width:430px){.shell{width:calc(100% - 20px)}.brand{gap:5px;font-size:11px}.brand-symbol{font-size:22px}.badge{font-size:9px}.mode{padding:10px;grid-template-columns:28px 1fr;gap:6px}.mode b{font-size:13px}.mode small{font-size:10px}.mode span{font-size:17px}.main-panel{padding:14px}.steps{gap:4px}.steps>div{flex-direction:column;text-align:center}.result-grid>div{padding:8px}.result-grid dd{font-size:13px}footer{flex-direction:column}.actions{flex-wrap:wrap}}
 
 .upload-consent{display:flex;align-items:flex-start;gap:9px;font-size:12px;line-height:1.5;margin:16px 0 10px;color:var(--muted)}.upload-consent input{width:16px;height:16px;flex:0 0 16px;margin:2px 0 0;accent-color:#f8b84a}.upload-result{overflow-wrap:anywhere;margin:8px 0 12px}.upload-result[hidden]{display:none}
+
+.identity-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0 16px}
+.identity-grid>div{border:1px solid rgba(255,255,255,.12);padding:12px 10px;border-radius:10px;min-width:0;background:rgba(255,255,255,.025)}
+.identity-grid dt{font-size:11px;color:#bdc2cc;margin-bottom:8px}
+.identity-grid dd{font-size:14px;line-height:1.45;font-weight:600;margin:0 0 6px;overflow-wrap:anywhere}
+.identity-grid small{font-size:11px;line-height:1.4;overflow-wrap:anywhere}
+@media(max-width:620px){.identity-grid{grid-template-columns:1fr}}

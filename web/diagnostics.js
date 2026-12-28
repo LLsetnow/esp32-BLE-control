@@ -1,5 +1,5 @@
-import { CATALOG, isKnownCatalogModel, modelEvidence } from './catalog.js?v=0.4.0';
-export const WEB_VERSION = '0.4.0';
+import { CATALOG, isKnownCatalogModel, modelEvidence } from './catalog.js?v=0.5.0';
+export const WEB_VERSION = '0.5.0';
 export const BASE_COMMIT = '74f0b73364935a7013425aa1ff028c6d7789ff1b';
 export const SERVICES = [
   { id: '00001827-0000-1000-8000-00805f9b34fb', name: 'Mesh Provisioning', kind: 'mesh' },
@@ -36,6 +36,157 @@ export function classify(entries) {
   if (feasy) return {kind:'unknown',label:'FFF0 候选',evidence:'FFF0 单独不足以确定 Feasycom Mesh。'};
   return {kind:'unknown',label:'协议未确认',evidence:'已授权服务中未得到协议证据。'};
 }
+
+
+// Exact public model code table from main/amaran_profile.c. Browser cannot
+// validate the UUID MAC suffix as native firmware does: code is only a candidate.
+export const SIDUS_PRODUCT_CODES = Object.freeze({
+  "400U5": "Ace 25c",
+  "400T5": "Ace 25x",
+  "400X5": "Pano 120c",
+  "400J5": "150c",
+  "400K5": "300c",
+  "40075": "COB 60x",
+  "400M5": "COB 60x S",
+  "400W5": "Pano 60c",
+  "40145": "Ray 60c",
+  "40165": "Ray 120c",
+  "40185": "Ray 360c",
+  "401A5": "Ray 660c",
+  "400R5": "200c",
+  "40035": "100x",
+  "400O5": "100x S",
+  "40055": "200x",
+  "400Q5": "200x S",
+  "40195": "300x",
+  "40065": "COB 60d",
+  "400L5": "COB 60d S",
+  "40025": "100d",
+  "400N5": "100d S",
+  "40045": "200d",
+  "400P5": "200d S",
+  "40015": "P60c",
+  "40005": "P60x",
+  "400S5": "P40x",
+  "400C5": "F21c",
+  "400B5": "F21x",
+  "400E5": "F22c",
+  "400D5": "F22x",
+  "40085": "T2c",
+  "40095": "T4c",
+  "400G5": "PT1c",
+  "400H5": "PT2c",
+  "400I5": "PT4c",
+  "400F5": "SM5c",
+  "400V5": "Go",
+  "400Y5": "Verge",
+  "400Z5": "Verge Max",
+  "401B5": "Halo 60x",
+  "401C5": "Halo 100x",
+  "401D5": "Halo 200x",
+  "401E5": "Halo 300x",
+  "401F5": "Halo 600x"
+});
+export const INFO_FIELDS = Object.freeze([{key:'model',uuid:0x2a24},{key:'manufacturer',uuid:0x2a29},{key:'firmware',uuid:0x2a26}]);
+const ID_BRANDS = ['Amaran 艾蒙拉','Godox 神牛','Nanlite 南光','NANLUX 南光专业影视'];
+const normal = text => String(text??'').toLowerCase().replace(/[^a-z0-9]/g,'');
+const modelsFor = brand => Object.values(CATALOG[brand]||{}).flat();
+function brandHint(value) {
+ const s=String(value??'').toLowerCase();
+ if(/\bamaran\b|艾蒙拉/.test(s))return ID_BRANDS[0];
+ if(/\bgodox\b|神牛/.test(s))return ID_BRANDS[1];
+ if(/\bnanlux\b/.test(s))return ID_BRANDS[3];
+ if(/\bnanlite\b|\bnanguang\b|南光/.test(s))return ID_BRANDS[2];
+ return null;
+}
+function matchKnown(value, hint=null) {
+ const text=String(value??'').trim();
+ if(!text)return null;
+ const explicit=brandHint(text);
+ const simplified=text.replace(/^(amaran|godox|nanlite|nanlux|nanguang|aputure|艾蒙拉|神牛|南光)[\s_:-]*/i,'');
+ const code=normal(simplified);
+ if(!code)return null;
+ if(SIDUS_PRODUCT_CODES[code.toUpperCase()] && (!hint||hint===ID_BRANDS[0]) && (!explicit||explicit===ID_BRANDS[0]))return {brand:ID_BRANDS[0],model:SIDUS_PRODUCT_CODES[code.toUpperCase()]};
+ const choices=[];
+ for(const brand of ID_BRANDS){
+  if((hint&&brand!==hint)||(explicit&&brand!==explicit))continue;
+  for(const model of modelsFor(brand))if(normal(model)===code)choices.push({brand,model});
+ }
+ return choices.length===1?choices[0]:null;
+}
+const genericName = v => !v||/^(?:slck(?: light)?|sidus(?: light)?|gd_led|godox|nanlite|nanlux|nanguang|unknown|light|ble light|device)$/i.test(String(v).trim());
+export function decodeInfoValue(view){
+ if(!view||!Number.isFinite(view.byteLength)||view.byteLength===0||view.byteLength>128)return null;
+ const decoded=new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array(view.buffer,view.byteOffset,view.byteLength)).replace(/\0+$/,'').trim();
+ if(!decoded||/[\u0000-\u001f\u007f]/.test(decoded))return null;
+ return sanitizeText(decoded,64);
+}
+function bytes(view){return view&&Number.isFinite(view.byteLength)?new Uint8Array(view.buffer,view.byteOffset,view.byteLength):new Uint8Array();}
+export function parseAdvertisement(event){
+ // Only known public service UUIDs/types and nonunique product IDs are kept.
+ // The provision UUID contains an actual MAC suffix; never keep or upload it.
+ const known=new Set(), codes=new Set();let sidusHint=false,proxy=false;
+ for(const uuid of event?.uuids||[]){const key=String(uuid).toLowerCase();if(SERVICE_IDS.includes(key))known.add(key);}
+ for(const [uuid,view] of event?.serviceData||[]){
+  const id=String(uuid).toLowerCase();if(!SERVICE_IDS.includes(id))continue;known.add(id);
+  const b=bytes(view);
+  if(id===SERVICES[0].id&&b.length>=16){
+   const prefix=String.fromCharCode(...b.slice(0,12));
+   if(/^[0-9A-Z]{5}-[0-9A-F]{6}$/.test(prefix)){sidusHint=true;const code=prefix.slice(0,5);if(SIDUS_PRODUCT_CODES[code])codes.add(code);}
+  }
+  if(id===SERVICES[1].id&&b.length===9&&b[0]===0)proxy=true;
+ }
+ for(const [company,view] of event?.manufacturerData||[]){
+  const b=bytes(view);
+  // Company bytes omitted by Web Bluetooth. Shape only; MAC can't be verified.
+  if(company===0x0211&&b.length===27&&b[0]===0&&b[7]===0x02)sidusHint=true;
+ }
+ const named=matchKnown(event?.name);
+ return {serviceIds:[...known],productCodes:[...codes],sidusHint,proxy,named:named?[named]:[]};
+}
+export function mergeAdvertisement(previous,next){
+ const a=previous||{},n=next||{};
+ const names=[...(a.named||[]),...(n.named||[])].filter((x,i,arr)=>arr.findIndex(y=>y.brand===x.brand&&y.model===x.model)===i);
+ return {status:'observed',serviceIds:[...new Set([...(a.serviceIds||[]),...(n.serviceIds||[])])],productCodes:[...new Set([...(a.productCodes||[]),...(n.productCodes||[])])],sidusHint:!!(a.sidusHint||n.sidusHint),proxy:!!(a.proxy||n.proxy),named:names.slice(0,4)};
+}
+export function identifyFixture({info={},advertisement={},name=''}={}){
+ const manufacturer=info.manufacturer?.value||'';
+ const hint=brandHint(manufacturer);
+ const reported=matchKnown(info.model?.value,hint);
+ const reportedAny=matchKnown(info.model?.value);
+ const named=matchKnown(name);
+ const candidates=[];
+ if(named)candidates.push({...named,source:'device-name'});
+ for(const n of advertisement.named||[])if(ID_BRANDS.includes(n.brand)&&modelsFor(n.brand).includes(n.model))candidates.push({...n,source:'advertised-name'});
+ for(const code of advertisement.productCodes||[])if(SIDUS_PRODUCT_CODES[code])candidates.push({brand:ID_BRANDS[0],model:SIDUS_PRODUCT_CODES[code],source:'sidus-product-code'});
+ const unique=[...new Map(candidates.map(x=>[x.brand+'/'+x.model,x])).values()];
+ const brandConflict=!!(hint&&reportedAny&&reportedAny.brand!==hint)||!!(hint&&unique.some(c=>c.brand!==hint));
+ const conflict=brandConflict||(reported?unique.some(x=>x.brand!==reported.brand||x.model!==reported.model):unique.length>1);
+ if(conflict)return {status:'conflict',brand:null,model:null,source:'conflict'};
+ if(reported)return {...reported,status:'device-reported',source:'device-information'};
+ if(info.model?.status==='ok'&&!genericName(info.model.value))return {status:'reported-unmapped',brand:hint,model:null,source:'device-information'};
+ if(unique.length===1)return {...unique[0],status:'candidate'};
+ if(hint)return {status:'brand-only',brand:hint,model:null,source:'manufacturer-info'};
+ if(advertisement.sidusHint||/\bslck\b|\bsidus\b/i.test(name))return {status:'brand-only',brand:null,model:null,source:'sidus-hint'};
+ return {status:'unknown',brand:null,model:null,source:'none'};
+}
+function safeVersion(value){
+ const v=String(value||'').trim();
+ return /^[vV]?\d{1,4}(?:[._-]\d{1,6}){1,4}(?:[- ](?:beta|alpha|rc)\d{0,3})?$/i.test(v)?v:null;
+}
+export function cleanIdentity(ble={}){
+ const info=ble.info||{}, ad=ble.advertisement||{};
+ const identity=identifyFixture({info,advertisement:ad,name:ble.localName});
+ // Never include raw device names, raw DIS values, MAC suffix, network ID or service data.
+ const knownInfo=matchKnown(info.model?.value,brandHint(info.manufacturer?.value));
+ return {status:identity.status,brand:identity.brand,model:identity.model,source:identity.source,
+  device_information:{model_status:info.model?.status||'skipped',manufacturer_status:info.manufacturer?.status||'skipped',firmware_status:info.firmware?.status||'skipped',
+    model:knownInfo?.model||null,manufacturer:brandHint(info.manufacturer?.value),firmware:safeVersion(info.firmware?.value)},
+  advertisement:{status:['unsupported','observed','timeout','error','skipped'].includes(ad.status)?ad.status:'skipped',
+    services:(ad.serviceIds||[]).filter(x=>SERVICE_IDS.includes(x)),sidus_product_codes:(ad.productCodes||[]).filter(x=>Object.hasOwn(SIDUS_PRODUCT_CODES,x)),
+    sidus_hint:!!ad.sidusHint,mesh_proxy:!!ad.proxy}};
+}
+
 export function parseFirmwareLine(line) {
   let m;
   for (const [prefix, type, keys] of [
@@ -80,7 +231,7 @@ export function makeReport({ble, firmware, brand='',series='',fixtureModel='',mo
   return {schema:3,diagnostic_mode:'deep',web_version:WEB_VERSION,source_base_commit:BASE_COMMIT,created_at:date.toISOString(),
     environment:{secure:!!environment.secure,web_bluetooth:!!environment.bluetooth,web_serial:!!environment.serial},
     declared_model_evidence:modelEvidence(brand,fixtureModel).status,declared_brand:sanitizeText(brand,64),declared_series:sanitizeText(series,64),declared_model:sanitizeText(fixtureModel||model,64),model_detail:sanitizeText(model,64),notes:sanitizeText(notes),firmware_label:sanitizeText(firmwareLabel,64),
-    browser_ble:{declared_at_connect:ble?.declaredAtConnect&&Object.hasOwn(CATALOG,ble.declaredAtConnect.brand)?{brand:ble.declaredAtConnect.brand,model:isKnownCatalogModel(ble.declaredAtConnect.model)?ble.declaredAtConnect.model:null}:null,selected:!!ble?.selected,connected:!!ble?.connected,ever_connected:!!ble?.everConnected,connect_ms:Number.isFinite(ble?.connectMs)?Math.round(ble.connectMs):null,services:mapped,protocol:classify(mapped).kind,probe_results:cleanProbes(ble?.probes),error:ble?.error?sanitizeText(ble.error,64):null},
+    browser_ble:{declared_at_connect:ble?.declaredAtConnect&&Object.hasOwn(CATALOG,ble.declaredAtConnect.brand)?{brand:ble.declaredAtConnect.brand,model:isKnownCatalogModel(ble.declaredAtConnect.model)?ble.declaredAtConnect.model:null}:null,selected:!!ble?.selected,connected:!!ble?.connected,ever_connected:!!ble?.everConnected,connect_ms:Number.isFinite(ble?.connectMs)?Math.round(ble.connectMs):null,services:mapped,protocol:classify(mapped).kind,identity:cleanIdentity(ble),probe_results:cleanProbes(ble?.probes),error:ble?.error?sanitizeText(ble.error,64):null},
     firmware_serial:{opened:!!firmware?.opened,ever_opened:!!firmware?.everOpened,mesh:firmware?.mesh?numeric(firmware.mesh,['bt','cfg','prov','local','scan','tx','tx_err','rx','paired','online']):null,state:firmware?.state?safeState(firmware.state):null,scan_count:Number.isFinite(firmware?.count)?firmware.count:null,events:cleanFirmwareEvents(firmware?.events),scan_devices:(firmware?.devices||[]).map(d=>({index:d.index,brand:BRANDS.includes(d.brand)?d.brand:'unknown',model:isKnownCatalogModel(d.model)?d.model:null,bearer:BEARERS.includes(d.bearer)?d.bearer:'-',rssi:Number.isFinite(d.rssi)?d.rssi:null,pairable:typeof d.pairable==='boolean'?d.pairable:null,manual:typeof d.manual==='boolean'?d.manual:null,network:['same','other','-'].includes(d.network)?d.network:null,restore:typeof d.restore==='boolean'?d.restore:null,live_profile:d.live_profile&&Number.isInteger(d.live_profile.min_k)&&Number.isInteger(d.live_profile.max_k)&&d.live_profile.min_k>=1000&&d.live_profile.max_k<=20000&&d.live_profile.max_k>=d.live_profile.min_k&&[0,1,2].includes(d.live_profile.kind)?{min_k:d.live_profile.min_k,max_k:d.live_profile.max_k,kind:d.live_profile.kind}:null}))},
     limitations:['Browser GATT connection is not proof of firmware or proprietary control.','Firmware discovery does not prove pairing or command success.','No raw logs, Bluetooth device names or addresses exported automatically.']
   };

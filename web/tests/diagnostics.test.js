@@ -42,3 +42,29 @@ test('schema 3 captures native BLE-UART and transport while denying private iden
  const invalid=parseFirmwareLine('STATE {"model":"PRIVATE_NAME","transport":"unknown-device","manual":99,"min_k":999999}');
  assert.deepEqual(invalid.value,{});
 });
+import {SIDUS_PRODUCT_CODES,decodeInfoValue,parseAdvertisement,mergeAdvertisement,identifyFixture,cleanIdentity} from '../diagnostics.js';
+const view = s => {const b=new TextEncoder().encode(s);return new DataView(b.buffer)};
+test('native SIDUS product codes exactly match C profile code table',()=>{
+ const native=readFileSync(new URL('../../main/amaran_profile.c',import.meta.url),'utf8');
+ const profiles=Object.fromEntries([...native.split('static const char *const product_codes')[0].matchAll(/\[(AMARAN_\w+)\]\s*=\s*\{"([^"]*)"/g)].map(x=>[x[1],x[2]]));
+ const codes=Object.fromEntries([...native.split('static const char *const product_codes')[1].split('};')[0].matchAll(/\[(AMARAN_\w+)\]\s*=\s*"([^"]+)"/g)].map(x=>[x[2],profiles[x[1]]]));
+ assert.deepEqual(SIDUS_PRODUCT_CODES,codes);assert.equal(codes['400U5'],'Ace 25c');assert.equal(codes['400T5'],'Ace 25x');
+});
+test('SLCK Light cannot confirm an Ace model and declaration never supplies evidence',()=>{
+ const ble={localName:'SLCK Light',declaredAtConnect:{brand:'Amaran 艾蒙拉',model:'Ace 25x'}};
+ assert.equal(cleanIdentity(ble).status,'brand-only');assert.equal(cleanIdentity(ble).model,null);
+});
+test('provisioning advertisement provides known product candidate without exposing MAC suffix',()=>{
+ const suffix='ABCDEF';const a=mergeAdvertisement({},parseAdvertisement({name:'SLCK Light',serviceData:new Map([[SERVICES[0].id,view('400U5-'+suffix+'abcd')]])}));
+ assert.deepEqual(a.productCodes,['400U5']);assert.equal(a.sidusHint,true);
+ const identity=cleanIdentity({localName:'SLCK Light',advertisement:a});assert.equal(identity.status,'candidate');assert.equal(identity.model,'Ace 25c');assert.ok(!JSON.stringify(identity).includes(suffix));
+ assert.equal(parseAdvertisement({serviceData:new Map([[SERVICES[0].id,view('400U5-invalid!!!!')]])}).productCodes.length,0);
+});
+test('DIS manufacturer, model and firmware distinguish self-reported from candidate',()=>{
+ const info={model:{status:'ok',value:decodeInfoValue(view('Ace 25c\0'))},manufacturer:{status:'ok',value:'amaran'},firmware:{status:'ok',value:'v1.2.3'}};
+ const identity=cleanIdentity({info,localName:'SLCK Light'});
+ assert.equal(identity.status,'device-reported');assert.equal(identity.model,'Ace 25c');assert.equal(identity.device_information.firmware,'v1.2.3');
+ assert.equal(cleanIdentity({info:{...info,firmware:{status:'ok',value:'private-serial'}}}).device_information.firmware,null);
+ assert.equal(identifyFixture({info:{model:{status:'ok',value:'unknown model 123'}}}).status,'reported-unmapped');
+ assert.equal(identifyFixture({info,advertisement:{productCodes:['400T5']}}).status,'conflict');
+});

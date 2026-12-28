@@ -1,8 +1,8 @@
-import {WEB_VERSION,BASE_COMMIT,SERVICES,SERVICE_IDS,COMMANDS,classify,parseFirmwareLine,makeReport,uartReadBrightness,validateBrightnessResponse,hex} from './diagnostics.js?v=0.4.0';
-import {CATALOG,modelEvidence} from './catalog.js?v=0.4.0';
+import {WEB_VERSION,BASE_COMMIT,SERVICES,SERVICE_IDS,COMMANDS,classify,parseFirmwareLine,makeReport,uartReadBrightness,validateBrightnessResponse,hex,INFO_FIELDS,decodeInfoValue,parseAdvertisement,mergeAdvertisement,identifyFixture} from './diagnostics.js?v=0.5.0';
+import {CATALOG,modelEvidence} from './catalog.js?v=0.5.0';
 const $=id=>document.getElementById(id);
 function fillSelect(el,options,placeholder){el.replaceChildren();el.add(new Option(placeholder,''));for(const v of options)el.add(new Option(v,v));el.disabled=!options.length}
-function updateModelEvidence(){text('modelEvidence',modelEvidence($('brand').value,$('fixtureModel').value).label)}
+function updateModelEvidence(){text('modelEvidence',modelEvidence($('brand').value,$('fixtureModel').value).label);renderIdentity()}
 function initCatalog(){fillSelect($('brand'),Object.keys(CATALOG),'请选择厂商');$('brand').addEventListener('change',()=>{const series=Object.keys(CATALOG[$('brand').value]||{});fillSelect($('series'),[...series,'其他 / 未知'],'请选择系列');fillSelect($('fixtureModel'),[],'请先选择系列');updateModelEvidence()});$('series').addEventListener('change',()=>{const models=CATALOG[$('brand').value]?.[$('series').value]||[];fillSelect($('fixtureModel'),[...models,'其他 / 未知'],'请选择型号');updateModelEvidence()});$('fixtureModel').addEventListener('change',updateModelEvidence);updateModelEvidence()}
 const ui={mode:'ble',bleBusy:false,serialBusy:false,serialScan:false,uploadBusy:false};
 let ble={},fw={},device=null,server=null,port=null,reader=null,writer=null,readTask=null,serialBuffer='',serialClosing=false,scanGeneration=0;
@@ -15,7 +15,7 @@ function timed(p,ms){let t;return Promise.race([p,new Promise((_,reject)=>{t=set
 function pill(id,label,type=''){const el=$(id);el.textContent=label;el.className='pill'+(type?' '+type:'')}
 function log(msg,failed=false){const li=document.createElement('li');if(failed)li.className='failure';const time=document.createElement('time');time.textContent=now();const span=document.createElement('span');span.textContent=msg;li.append(time,span);$('log').prepend(li);while($('log').children.length>60)$('log').lastElementChild.remove()}
 function step(id,state){$(id).className=state}
-function capabilities(){const e=$('browserNotice');const available=[];if(environment.bluetooth)available.push('Web Bluetooth');if(environment.serial)available.push('Web Serial');if(!environment.secure){e.textContent='当前页面不是安全上下文。请通过 HTTPS 或 localhost 打开。';return}e.textContent=available.length?'浏览器能力：'+available.join(' / ')+' 可用；实际访问仍需选择设备授权。':'当前浏览器不支持 Web Bluetooth / Web Serial，请用桌面 Chrome 或 Edge 打开。';if(available.length)e.classList.add('good')}
+function capabilities(){const e=$('browserNotice');const available=[];if(environment.bluetooth)available.push('Web Bluetooth');if(environment.serial)available.push('Web Serial');if(!environment.secure){e.textContent='当前页面不是安全上下文。请通过 HTTPS 或 localhost 打开。';return}e.textContent=available.length?'浏览器能力：'+available.join(' / ')+' 可用；实际访问仍需选择设备授权。':'当前浏览器不支持 Web Bluetooth / Web Serial，请用桌面 Chrome 或 Edge 打开。';if(available.length)e.classList.add('good');if(!environment.bluetooth)e.textContent+=' 网页直连不可用：请使用支持 Web Bluetooth 的桌面 Chrome / Edge。'}
 function buttons(){$('choose').disabled=!environment.secure||!environment.bluetooth||ui.bleBusy||!!ble.connected;$('disconnect').disabled=!device;$('serialConnect').disabled=!environment.secure||!environment.serial||ui.serialBusy||!!port;$('serialDisconnect').disabled=!port||serialClosing;document.querySelectorAll('.serial-action').forEach(b=>b.disabled=!fw.opened||ui.serialBusy||ui.serialScan);$('clear').disabled=!!device||!!port||ui.bleBusy||ui.serialBusy||ui.uploadBusy;$('upload').disabled=ui.uploadBusy||ui.bleBusy||ui.serialBusy||ui.serialScan||!$('uploadConsent').checked}
 function mode(m){ui.mode=m;for(const [key,el] of [['ble','bleTab'],['serial','serialTab']]){$(el).classList.toggle('active',key===m);$(el).setAttribute('aria-pressed',key===m?'true':'false');$(key+'Panel').hidden=key!==m}}
 function cell(row,str,cls){const td=document.createElement('td');td.textContent=str;if(cls)td.className=cls;row.append(td);return td}
@@ -23,9 +23,55 @@ function emptyBody(id,cols,msg){const tr=document.createElement('tr');const td=c
 function showServices(){const rows=ble.services||[];if(!rows.length){emptyBody('servicesBody',3,'连接设备后自动检测已授权服务。');return}
  const body=$('servicesBody');body.replaceChildren();for(const s of rows){const row=document.createElement('tr');const td=cell(row,SERVICES.find(x=>x.id===s.id)?.name||s.id);const code=document.createElement('code');code.textContent=s.id;td.append(code);
  cell(row,s.status==='found'?'可见':s.status==='timeout'?'读取超时':'未取得',s.status==='found'?'good-text':'muted');const c=cell(row,'');for(const x of s.characteristics||[]){const code=document.createElement('code');code.textContent=x.uuid+' ['+[x.read?'R':'',x.write?'W':'',x.notify?'N':''].filter(Boolean).join('/')+']';c.append(code)}if(!c.children.length)c.textContent='—';body.append(row)}
- const p=classify(rows);pill('bleProtocol',p.label,p.kind==='unknown'?'warn':'green');text('protocolEvidence',p.evidence);text('serviceCount',rows.filter(x=>x.status==='found').length)
+ const p=classify(rows);pill('bleProtocol',p.label,p.kind==='unknown'?'warn':'green');text('protocolResult',p.label);text('protocolEvidence',p.evidence);text('serviceCount',rows.filter(x=>x.status==='found').length)
 }
-function clearBle(){ble={selected:false,connected:false,everConnected:false,services:[],probes:[]};text('deepResult','深度诊断已开启：请选择你有权测试的灯具。');text('deviceName','—');text('latency','—');text('serviceCount','—');text('protocolEvidence','未检测');pill('bleProtocol','待识别');['stepSelect','stepConnect','stepDiscover'].forEach(id=>step(id,''));pill('bleStatus','未连接');showServices()}
+const identitySources={'device-information':'DIS 设备信息特征','device-name':'设备名称','advertised-name':'蓝牙广播名称','sidus-product-code':'Sidus Mesh Provisioning 产品码（无法校验 MAC）','manufacturer-info':'厂商名称特征','sidus-hint':'SLCK / Sidus 广播线索','conflict':'多个识别证据不一致','none':'无可用型号证据'};
+function renderIdentity(){
+ const selected=$('fixtureModel').value;const selectedBrand=$('brand').value;
+ text('declaredResult',selected?selectedBrand+' / '+selected:'未选择型号');
+ const actual=identifyFixture({info:ble.info,advertisement:ble.advertisement,name:ble.localName});
+ let label='未确认';
+ if(actual.status==='device-reported')label=actual.brand+' / '+actual.model+'（设备自报）';
+ else if(actual.status==='candidate')label=actual.brand+' / '+actual.model+'（广播候选）';
+ else if(actual.status==='reported-unmapped')label='设备自报型号未收录';
+ else if(actual.status==='brand-only')label=(actual.brand||'Sidus 生态候选')+' / 型号未确认';
+ else if(actual.status==='conflict')label='识别证据冲突 / 待核实';
+ text('actualModel',label);
+ const compare=actual.model&&selected&&selected!=='其他 / 未知'?(actual.model===selected?'；与用户选择一致':'；与用户选择不同，请核对'):'';
+ text('identityEvidence',(identitySources[actual.source]||'未检测')+compare+(actual.status==='candidate'?'；需实际固件验证':''));
+ for(const [key,id] of [['model','infoModel'],['manufacturer','infoManufacturer'],['firmware','infoFirmware']]){
+  const item=ble.info?.[key];text(id,item?.status==='ok'?item.value:item?.status==='timeout'?'读取超时':item?.status==='unavailable'?'未提供 / 无法读取':'—');
+ }
+ const ad=ble.advertisement||{};const adText={unsupported:'浏览器未提供广播监听接口',timeout:'没有收到可读取的广播',error:'广播监听不可用',observed:'已捕获设备广播',skipped:'未检测'}[ad.status]||'未检测';
+ const details=[ad.sidusHint?'Sidus 格式线索':null,ad.productCodes?.length?'产品码 '+ad.productCodes.join(' / '):null,ad.proxy?'Mesh Proxy 广播':null,ad.serviceIds?.length?'已知服务 '+ad.serviceIds.length:null].filter(Boolean);
+ text('advertisementResult',adText+(details.length?'；'+details.join('；'):''));
+}
+async function watchSelectedAdvertisement(picked){
+ if(typeof picked.watchAdvertisements!=='function'){ble.advertisement={status:'unsupported'};renderIdentity();return}
+ const controller=new AbortController();let observed=false;
+ const listener=event=>{if(device!==picked)return;observed=true;ble.advertisement=mergeAdvertisement(ble.advertisement,parseAdvertisement(event));renderIdentity()};
+ picked.addEventListener('advertisementreceived',listener);
+ try{
+  await timed(picked.watchAdvertisements({signal:controller.signal}),1400);
+  await sleep(1800);
+  if(!observed&&device===picked)ble.advertisement={status:'timeout'};
+ }catch(e){if(!observed&&device===picked)ble.advertisement={status:e?.name==='TimeoutError'?'timeout':'error'}}
+ finally{controller.abort();picked.removeEventListener('advertisementreceived',listener);if(device===picked)renderIdentity()}
+}
+async function readDeviceInformation(picked,service){
+ for(const f of INFO_FIELDS){
+  if(device!==picked||!server?.connected)break;
+  if(!service){ble.info[f.key]={status:'unavailable'};continue}
+  try{
+   const c=await timed(service.getCharacteristic(f.uuid),1800);if(!c.properties.read)throw Error('not readable');
+   const value=decodeInfoValue(await timed(c.readValue(),1800));if(!value)throw Error('empty or invalid string');
+   if(device!==picked)return;ble.info[f.key]={status:'ok',value};
+  }catch(e){if(device!==picked)return;ble.info[f.key]={status:e?.name==='TimeoutError'?'timeout':'unavailable'}}
+  renderIdentity();
+ }
+ if(device===picked)renderIdentity();
+}
+function clearBle(){ble={selected:false,connected:false,everConnected:false,services:[],probes:[],info:{},advertisement:{status:'skipped'}};text('deepResult','深度诊断已开启：请选择你有权测试的灯具。');text('deviceName','—');text('latency','—');text('serviceCount','—');text('protocolResult','未检测');text('protocolEvidence','来自实际 GATT 服务');pill('bleProtocol','待识别');['stepSelect','stepConnect','stepDiscover'].forEach(id=>step(id,''));pill('bleStatus','未连接');showServices();renderIdentity()}
 function onBleDisconnected(){ble.connected=false;server=null;pill('bleStatus','已断开','warn');log('GATT 连接已断开');buttons()}
 async function closeBle(){const old=device;device=null;server=null;ble.connected=false;if(old){old.removeEventListener('gattserverdisconnected',onBleDisconnected);if(old.gatt?.connected)old.gatt.disconnect()}pill('bleStatus','已断开','warn');log('已断开网页蓝牙连接');buttons()}
 async function chooseBle(){
@@ -35,10 +81,11 @@ async function chooseBle(){
  const declared={brand:$('brand').value,model:$('fixtureModel').value};
  clearBle();ui.bleBusy=true;buttons();step('stepSelect','pending');pill('bleStatus','等待选择','warn');
  try{
-  const options=$('filter').value==='all'?{acceptAllDevices:true,optionalServices:SERVICE_IDS}:{filters:SERVICES.filter(x=>x.kind!=='info').map(x=>({services:[x.id]})),optionalServices:SERVICE_IDS};
+  const options=$('filter').value==='all'?{acceptAllDevices:true,optionalServices:SERVICE_IDS,optionalManufacturerData:[0x0211,0x1111]}:{filters:SERVICES.filter(x=>x.kind!=='info').map(x=>({services:[x.id]})),optionalServices:SERVICE_IDS,optionalManufacturerData:[0x0211,0x1111]};
   const picked=await navigator.bluetooth.requestDevice(options);
-  device=picked;ble.selected=true;ble.declaredAtConnect=declared;text('deviceName',picked.name||'未广播名称');step('stepSelect','done');step('stepConnect','pending');pill('bleStatus','正在连接','warn');log('设备已由本地用户授权选择');
+  device=picked;ble.selected=true;ble.declaredAtConnect=declared;ble.localName=picked.name||'';text('deviceName',picked.name||'未广播名称');renderIdentity();step('stepSelect','done');step('stepConnect','pending');pill('bleStatus','正在连接','warn');log('设备已由本地用户授权选择');
   picked.addEventListener('gattserverdisconnected',onBleDisconnected);
+  await watchSelectedAdvertisement(picked);if(device!==picked)return;
   if(!picked.gatt)throw Object.assign(new Error('gatt unavailable'),{name:'NotSupportedError'});
   const start=performance.now();
   const connection=picked.gatt.connect();
@@ -58,7 +105,7 @@ async function chooseBle(){
  finally{ui.bleBusy=false;buttons()}
 }
 async function deepProbe(picked,discovered,declared){
- const summary=[];let started=performance.now();
+ const summary=[];await readDeviceInformation(picked,discovered.get(SERVICES[4].id));if(device!==picked||!server?.connected)return;let started=performance.now();
  const battery=discovered.get(SERVICES[5].id);
  if(battery){try{const c=await timed(battery.getCharacteristic(0x2a19),2000);if(!c.properties.read)throw Error('not readable');const v=await timed(c.readValue(),2000);const value=v.byteLength===1?v.getUint8(0):-1;if(value<0||value>100)throw Error('invalid value');ble.probes.push({kind:'battery',status:'ok',value,elapsedMs:performance.now()-started});summary.push('电量 '+value+'%')}catch(e){ble.probes.push({kind:'battery',status:e.name==='TimeoutError'?'timeout':'unavailable',elapsedMs:performance.now()-started});summary.push('电量未取得')}}
  else ble.probes.push({kind:'battery',status:'skipped'});
@@ -91,7 +138,7 @@ async function deepProbe(picked,discovered,declared){
   }catch(e){ble.probes.push({kind:'uart_brightness',status:e.name==='TimeoutError'?'timeout':'error',sequence,sent,elapsedMs:performance.now()-started});summary.push('UART 只读查询未确认')}
   finally{if(rx&&listener){rx.removeEventListener('characteristicvaluechanged',listener);try{if(server?.connected)await timed(rx.stopNotifications(),1000)}catch{}}ble.probes.push({kind:'uart_feedback',status:'ok',count,elapsedMs:performance.now()-started})}
  }else{ble.probes.push({kind:'uart_brightness',status:'skipped'});summary.push('专有协议只读查询尚未适用；未自动写入')}
- text('deepResult','深度诊断：'+summary.join('；')+'。原始未知报文、认证与 Mesh 密钥不会导出。');
+ renderIdentity();text('deepResult','深度诊断：'+summary.join('；')+'。原始未知报文、认证与 Mesh 密钥不会导出。');
 }
 function clearFw(){fw={opened:false,everOpened:false,events:[],devices:[],count:null,state:null,mesh:null};text('fwBt','—');text('fwPaired','—');text('fwTx','—');text('fwCount','—');text('fwTransport','—');text('fwModel','—');pill('serialStatus','未连接');pill('scanStatus','未扫描');emptyBody('scanBody',5,'等待固件扫描返回结果。')}
 function renderFw(){

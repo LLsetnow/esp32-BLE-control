@@ -26,6 +26,14 @@ class IngestionTests(unittest.TestCase):
         with self.assertRaises(ValueError):server.validate(p)
         p=payload();p["report"]["browser_ble"]["selected"]=False;p["report"]["notes"]=""
         with self.assertRaises(ValueError):server.validate(p)
+    def test_identity_fields_whitelisted(self):
+        p=payload();p["report"]["browser_ble"]["identity"]={"status":"candidate","brand":"Amaran 艾蒙拉","model":"Ace 25c","source":"sidus-product-code","device_information":{"model_status":"unavailable","firmware":"v1.2.3","raw_model":"private"},"advertisement":{"status":"observed","sidus_product_codes":["400U5"],"sidus_hint":True,"mesh_proxy":False,"raw_uuid":"PRIVATE_UUID","address":"PRIVATE_MAC"}}
+        result=server.validate(p)["browser_ble"]["identity"]
+        self.assertEqual(result["advertisement"]["sidus_product_codes"],["400U5"])
+        self.assertNotIn("raw_uuid",result["advertisement"])
+        self.assertNotIn("raw_model",result["device_information"])
+        p["report"]["browser_ble"]["identity"]["device_information"]["firmware"]="PRIVATE_SERIAL"
+        with self.assertRaises(ValueError):server.validate(p)
     def test_storage_private_and_cap(self):
         with tempfile.TemporaryDirectory() as d,patch.object(server,"DB",Path(d)/"reports.sqlite3"),patch.object(server,"MAX_REPORTS",1):
             rid=server.store(server.validate(payload()))

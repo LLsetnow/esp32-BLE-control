@@ -6,12 +6,12 @@
   <meta name="color-scheme" content="dark">
   <meta name="description" content="多品牌控灯台：本地 BLE 与 ESP32 固件连接验证。">
   <title>BLE Lighting Lab · 连接验证台</title>
-  <link rel="stylesheet" href="styles.css?v=0.4.0">
+  <link rel="stylesheet" href="styles.css?v=0.5.0">
 </head>
 <body>
 <header class="top"><div class="shell header-row"><div class="brand"><span class="brand-symbol" aria-hidden="true">◈</span><span>BLE <strong>LIGHTING LAB</strong></span><span class="header-divider"></span><span class="muted small">多品牌控灯台</span></div><span class="badge"><i></i> PRIVATE REPORTS</span></div></header>
 <main class="shell">
-  <section class="hero"><div><div class="eyebrow"><span class="dot"></span> DEVICE DIAGNOSTICS / 01</div><h1>蓝牙连接验证台<span class="amber">.</span></h1><p>验证灯具连接、识别传输协议、定位通信故障。<br class="wide"> 先收集证据，再进行适配。</p></div><div class="version"><span>WEB BUILD</span><strong id="webVersion">0.4.0</strong><small>基于固件源码 <code id="baseCommit">--</code></small></div></section>
+  <section class="hero"><div><div class="eyebrow"><span class="dot"></span> DEVICE DIAGNOSTICS / 01</div><h1>蓝牙连接验证台<span class="amber">.</span></h1><p>验证灯具连接、识别传输协议、定位通信故障。<br class="wide"> 先收集证据，再进行适配。</p></div><div class="version"><span>WEB BUILD</span><strong id="webVersion">0.5.0</strong><small>基于固件源码 <code id="baseCommit">--</code></small></div></section>
   <div class="notice" id="browserNotice" role="status">正在检查浏览器能力…</div>
   <nav class="mode-tabs" aria-label="诊断模式"><button type="button" class="mode active" id="bleTab" aria-pressed="true"><span>01</span><b>网页直连灯具</b><small>Web Bluetooth · 无需 ESP32</small></button><button type="button" class="mode" id="serialTab" aria-pressed="false"><span>02</span><b>实际固件验证</b><small>Web Serial · USB 开发板</small></button></nav>
   <div class="workspace">
@@ -21,13 +21,13 @@
         <div class="steps" aria-label="连接验证步骤"><div id="stepSelect"><i>1</i><span>选择设备</span></div><div id="stepConnect"><i>2</i><span>建立 GATT 连接</span></div><div id="stepDiscover"><i>3</i><span>读取服务</span></div></div>
         <label for="filter">设备选择范围</label><select id="filter"><option value="known">灯具服务匹配（Mesh / UART / Feasycom）</option><option value="all">允许选择其他可发现 BLE 设备</option></select>
         <div class="actions"><button id="choose" class="primary">选择灯具并深度诊断 <span>↗</span></button><button id="disconnect" class="secondary" disabled>断开</button></div>
-        <div class="subtle">默认深度诊断：读取服务与特征、测量各步耗时，探测可用的标准电量信息；仅明确选择 PavoTube II 6C 且匹配 UART 服务时，发送只读亮度查询。不配网、不修改灯光、不恢复出厂设置。</div>
+        <div class="subtle">默认深度诊断：尝试监听已授权设备广播、读取 DIS 型号 / 厂商 / 固件版本、标准电量及服务；仅明确选择 PavoTube II 6C 且匹配 UART 服务时，发送只读亮度查询。不配网、不修改灯光、不恢复出厂设置。</div>
         <div class="notice compact" id="deepResult" role="status">深度诊断已开启：请选择你有权测试的灯具。</div>
         <div class="divider"></div>
-        <div class="result-head"><h3>连接结果</h3><span class="pill muted" id="bleProtocol">待识别</span></div>
-        <dl class="result-grid"><div><dt>当前设备（仅本地显示）</dt><dd id="deviceName">—</dd></div><div><dt>GATT 连接耗时</dt><dd id="latency">—</dd></div><div><dt>发现的服务数量</dt><dd id="serviceCount">—</dd></div><div><dt>协议层结论</dt><dd id="protocolEvidence">未检测</dd></div></dl>
+        <div class="result-head"><h3>连接与型号识别</h3><span class="pill muted" id="bleProtocol">待识别</span></div><dl class="identity-grid"><div><dt>01 / 用户所选型号</dt><dd id="declaredResult">未选择型号</dd><small>仅为测试者声明</small></div><div><dt>02 / 协议识别</dt><dd id="protocolResult">未检测</dd><small id="protocolEvidence">来自实际 GATT 服务</small></div><div><dt>03 / 实际型号确认</dt><dd id="actualModel">未确认</dd><small id="identityEvidence">尚无设备证据</small></div></dl>
+        <dl class="result-grid"><div><dt>当前设备（仅本地显示）</dt><dd id="deviceName">—</dd></div><div><dt>GATT 连接耗时</dt><dd id="latency">—</dd></div><div><dt>发现的服务数量</dt><dd id="serviceCount">—</dd></div><div><dt>广播解析（若浏览器支持）</dt><dd id="advertisementResult">未检测</dd></div><div><dt>DIS 型号</dt><dd id="infoModel">—</dd></div><div><dt>DIS 厂商</dt><dd id="infoManufacturer">—</dd></div><div><dt>DIS 固件版本</dt><dd id="infoFirmware">—</dd></div></dl>
         <div class="table-wrap"><table><thead><tr><th>服务 / UUID</th><th>结果</th><th>可见特征值</th></tr></thead><tbody id="servicesBody"><tr><td colspan="3" class="empty">连接设备后自动检测已授权的服务。</td></tr></tbody></table></div>
-        <p class="footnote">Mesh 服务可见不代表特定品牌，也不代表配网、厂商指令或 ESP32 固件控制已通过。无法读取不等于硬件不支持。</p>
+        <p class="footnote">广播名称和 Sidus 产品码只是候选；浏览器无法核验 MAC，不等于真机控制成功。DIS 是设备自报，未提供时保持未知。不会读取序列号、System ID 或上传原始广播。</p>
       </div>
       <div id="serialPanel" hidden>
         <div class="panel-head"><div><span class="section-kicker">FIRMWARE</span><h2>Web Serial</h2><p>USB 连接运行控灯固件的 ESP32-S3，使用真实固件扫描附近灯具。</p></div><span class="pill" id="serialStatus" role="status">未连接</span></div>
@@ -46,5 +46,5 @@
   </div>
   <footer><span>ESP32 BLE CONTROL · CONNECTION VERIFIER</span><span>非官方灯具工具 / HTTPS 私有报告接收 / 用户主动授权</span></footer>
 </main>
-<script type="module" src="app.js?v=0.4.0"></script>
+<script type="module" src="app.js?v=0.5.0"></script>
 </body></html>

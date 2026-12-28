@@ -75,3 +75,11 @@ sudo -u blecontrol python3 /srv/blecontrol/report_server.py export
 ```
 
 后端测试：`python3 -m unittest discover -s web/server -v`；静态前端测试：`npm --prefix web test`。
+
+## v0.5.0 型号证据区分
+
+- 用户声明、实际 GATT 传输证据和自动型号识别分开显示。声明型号不会被充当自动识别证据。
+- 只读标准 Device Information Service `0x180A` 中的型号 `0x2A24`、厂商 `0x2A29`、固件版本 `0x2A26`；不读序列号、系统 ID、UDI 或任意私有值。未知原始信息只在本地显示，导出和上传仅包含已知型号、受限版本字段和识别状态。
+- 用户选择设备后，若存在实验性的 `watchAdvertisements` 接口，短暂监听该设备的广播；只提取已允许的服务 UUID、Sidus 产品码与协议格式线索。浏览器无法访问并核实真实蓝牙地址，因此 Mesh Provisioning 产品码只标为候选，不能等同原生固件的完整校验；普通 Mesh Proxy / SLCK Light 不能证明 ACE 子型号。未知型号或证据冲突明确显示待确认。
+- 参考 [Bluetooth SIG DIS](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/DIS_v1.2/out/en/index-en.html) 和 [Web Bluetooth 接口](https://webbluetoothcg.github.io/web-bluetooth/)。具体 Sidus 产品码表与 native C profile 在单元测试中核对。不会上传广播原始值、MAC 后缀、Network ID、设备名或密钥。
+- 报告 schema 3 向后兼容：新增 `browser_ble.identity`，私有接收服务同步白名单和版本验证。已配对设备可能只广播代理服务；没有 DIS 或广播监听的浏览器仍可通过 USB 固件诊断。

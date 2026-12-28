@@ -69,6 +69,16 @@ PROBE = obj({"kind":fixed("battery","uart_brightness","uart_feedback"),"status":
     "tx_hex":hex_text,"brightness_percent":integer,"notification_count":integer})
 STATE = obj({**{k:NUMBER for k in ("t_ms","frames","flips","reads","timeouts","vsync","psram_kb","sram_kb","min_k","max_k")},
     "transport":TRANSPORT,"model":field_text,"manual":boolean})
+INFO_STATUS=fixed("ok","unavailable","timeout","skipped")
+ID_BRAND=nullable(fixed("Amaran 艾蒙拉","Godox 神牛","Nanlite 南光","NANLUX 南光专业影视"))
+def product_code(x): return x if isinstance(x,str) and re.fullmatch(r"[0-9A-Z]{5}",x) else fail()
+def firmware_version(x): return x if isinstance(x,str) and re.fullmatch(r"[vV]?\d{1,4}(?:[._-]\d{1,6}){1,4}(?:[- ](?:beta|alpha|rc)\d{0,3})?",x,re.I) else fail()
+IDENTITY=obj({"status":fixed("device-reported","candidate","reported-unmapped","brand-only","conflict","unknown"),
+    "brand":ID_BRAND,"model":nullable(field_text),"source":fixed("device-information","device-name","advertised-name","sidus-product-code","manufacturer-info","sidus-hint","conflict","none"),
+    "device_information":obj({"model_status":INFO_STATUS,"manufacturer_status":INFO_STATUS,"firmware_status":INFO_STATUS,
+      "model":nullable(field_text),"manufacturer":ID_BRAND,"firmware":nullable(firmware_version)}),
+    "advertisement":obj({"status":fixed("unsupported","observed","timeout","error","skipped"),
+      "services":arr(uuid_text,16),"sidus_product_codes":arr(product_code,16),"sidus_hint":boolean,"mesh_proxy":boolean})})
 SCAN = obj({"index":integer,"brand":BRAND,"model":nullable(field_text),"bearer":BEARER,"rssi":NUMBER,"pairable":FLAG,
     "manual":FLAG,"network":nullable(fixed("same","other","-")),"restore":FLAG,
     "live_profile":nullable(obj({"min_k":integer,"max_k":integer,"kind":integer}))})
@@ -78,7 +88,7 @@ REPORT = obj({"schema":integer,"diagnostic_mode":fixed("deep"),"web_version":fie
     "model_detail":field_text,"notes":lambda x:field_text(x,500),"firmware_label":field_text,
     "browser_ble":obj({"declared_at_connect":nullable(obj({"brand":field_text,"model":nullable(field_text)})),
       "selected":boolean,"connected":boolean,"ever_connected":boolean,"connect_ms":NUMBER,"services":arr(SERVICES,16),
-      "protocol":fixed("uart","mesh","mesh-feasy","ambiguous","unknown"),"probe_results":arr(PROBE,12),"error":nullable(field_text)}),
+      "protocol":fixed("uart","mesh","mesh-feasy","ambiguous","unknown"),"identity":IDENTITY,"probe_results":arr(PROBE,12),"error":nullable(field_text)}),
     "firmware_serial":obj({"opened":boolean,"ever_opened":boolean,"mesh":nullable(obj({k:NUMBER for k in ("bt","cfg","prov","local","scan","tx","tx_err","rx","paired","online")})),
       "state":nullable(STATE),"scan_count":NUMBER,"events":arr(obj({"command":fixed("STATE","MESH STATUS","MESH SCAN ON","MESH SCAN LIST","MESH SCAN OFF"),
         "status":fixed("sent","ok","error","timeout"),"at_ms":NUMBER}),30),"scan_devices":arr(SCAN,128)}),
