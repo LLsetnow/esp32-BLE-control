@@ -4,7 +4,28 @@
 
 - 控灯页提供亮度、色温和独立电源控制。确认支持全彩的灯具可使用 HSI、色轮及绿/洋红偏移。
 - 推子台显示已配对灯具，提供独立推子和总控推子。设置页可扫描和配对灯具，并查看节点状态。
-- 灯具类型由可识别的名称、Mesh 模型或实际 HSI 回包确认。信息不足时显示「类型待确认」。
+- 控灯页顶部显示当前采用的艾蒙拉型号。点击型号可手动指定，也可以切回「自动识别」。
+
+## 艾蒙拉型号与调色范围
+
+固件从配对时的蓝牙名称或导入的灯名识别型号。启动时会用前 5 秒的蓝牙广播尝试补全已配对、名称为空的节点，要求设备地址匹配且广播包含可识别的完整名称。型号表见 [amaran_profile.c](main/amaran_profile.c)。
+
+| 型号和参数来源 | 色温 | 绿 / 洋红偏移 | HSI、色轮 |
+| --- | --- | --- | --- |
+| [Ace 25c](https://help.amarancreators.com/en/amaran-ace-25c/menu-options)、[Pano 120c](https://help.amarancreators.com/en/amaran-pano-120c/operation-and-controls) | 2300–10000 K | −10 至 +10 | 支持 |
+| [150c、300c](https://help.amarancreators.com/en/amaran-150c-300c/light-configuration-settings) | 2500–7500 K | −1.0 至 +1.0 | 支持 |
+| [Ace 25x](https://help.amarancreators.com/en/amaran-ace-25x/menu-options)、[COB 60x](https://www.microgamma.com/PDF/aputure/amaran-60x-manualEN.pdf#page=11)、[COB 60x S](https://help.amarancreators.com/en/amaran-60xs/photometrics-technical-specifications) | 2700–6500 K | 隐藏 | 隐藏 |
+
+- 只收到 Mesh 功能列表或 HSI 回包时，固件只能确认部分控制能力。名称为空、出现多个冲突型号或仅有 120c 时，不推断具体型号。未识别时沿用 2700–6500 K，点击「设置型号」即可指定。手动选择优先，单独保存在 NVS 的 `models_v1` 中，解除配对时清除。
+- 色温滑块按 100 K 调节，首尾快捷键对应机型上下限。切换型号、调用场景和发送前都会限制输出范围，超出型号范围的回报不会覆盖当前色温。G/M 保留原场景存储格式，界面换算到灯具的刻度。色条仅用于预览。
+- 串口 `STATE` 返回当前灯的 `model`、`manual`、`min_k`、`max_k`。空型号表示待确认，`manual=1` 表示手动指定。
+
+在项目根目录运行型号识别、边界和 Telink 编解码测试。
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -Imain tests/test_amaran.c main/amaran_profile.c main/amaran_telink.c -o /tmp/test_amaran
+/tmp/test_amaran
+```
 
 ## 构建与烧录
 

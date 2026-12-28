@@ -1,5 +1,6 @@
 #include "ui_console.h"
 #include "ui_fonts.h"
+#include "ui_text.h"
 #include "board_config.h"
 #include "amaran_mesh.h"
 #include "ble_mock_driver.h"
@@ -111,6 +112,21 @@ static void bake_rounded_border(uint16_t *buf, int w, int h, float radius) {
     }
 }
 
+static void update_cct_gradient(const amaran_profile_t *p) {
+    static uint16_t min_k, max_k;
+    if (!s_tex_cct || (min_k == p->min_k && max_k == p->max_k)) return;
+    min_k = p->min_k;
+    max_k = p->max_k;
+    for (int x = 0; x < GRAD_W; ++x) {
+        uint32_t rgb = cct_to_rgb24(min_k + x * (max_k - min_k) / (GRAD_W - 1));
+        for (int y = 0; y < GRAD_H; ++y) {
+            s_tex_cct[y * GRAD_W + x] = rgb888_to_rgb565_dither(
+                rgb >> 16, (rgb >> 8) & 255, rgb & 255, x, y);
+        }
+    }
+    bake_rounded_border(s_tex_cct, GRAD_W, GRAD_H, 10.0f);
+}
+
 static void init_gradient_textures(void) {
     if (s_tex_cct) return;
 
@@ -118,28 +134,7 @@ static void init_gradient_textures(void) {
     s_tex_gm  = heap_caps_malloc(GRAD_W * GM_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_tex_hue = heap_caps_malloc(GRAD_W * GRAD_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 
-    // 1. CCT gradient with 2x2 Bayer dithering: #FF9933 -> #FFE4B5 -> #F4F8FF -> #B8DCFF
     if (s_tex_cct) {
-        static const float stops[4] = {0.0f, 0.45f, 0.75f, 1.0f};
-        static const float cols[4][3] = {
-            {255.0f, 153.0f,  51.0f},
-            {255.0f, 228.0f, 181.0f},
-            {244.0f, 248.0f, 255.0f},
-            {184.0f, 220.0f, 255.0f},
-        };
-        for (int y = 0; y < GRAD_H; y++) {
-            uint16_t *dst = s_tex_cct + y * GRAD_W;
-            for (int x = 0; x < GRAD_W; x++) {
-                float t = (float)x / (float)(GRAD_W - 1);
-                int seg = (t >= stops[2]) ? 2 : ((t >= stops[1]) ? 1 : 0);
-                float k = (t - stops[seg]) / (stops[seg + 1] - stops[seg]);
-                float r = cols[seg][0] + k * (cols[seg + 1][0] - cols[seg][0]);
-                float g = cols[seg][1] + k * (cols[seg + 1][1] - cols[seg][1]);
-                float b = cols[seg][2] + k * (cols[seg + 1][2] - cols[seg][2]);
-                dst[x] = rgb888_to_rgb565_dither(r, g, b, x, y);
-            }
-        }
-        bake_rounded_border(s_tex_cct, GRAD_W, GRAD_H, 10.0f);
         s_img_cct.header.magic = LV_IMAGE_HEADER_MAGIC;
         s_img_cct.header.cf = LV_COLOR_FORMAT_RGB565;
         s_img_cct.header.w = GRAD_W;
@@ -280,6 +275,7 @@ static lv_obj_t *s_ble_dot = NULL;
 static lv_obj_t *s_ble_lbl = NULL;
 static lv_obj_t *s_blackout_btn = NULL;
 static volatile bool s_remote_dirty = false;
+static lv_obj_t *s_model_picker;
 static lv_obj_t *s_blackout_lbl = NULL;
 static lv_obj_t *s_blackout_frame = NULL;
 static lv_obj_t *s_content = NULL;
@@ -392,6 +388,7 @@ static const char *fixture_kind_label(const fixture_t *f) {
 }
 
 static void clear_page_refs(void) {
+    s_model_picker = NULL;
     memset(s_card_bars, 0, sizeof(s_card_bars));
     memset(s_card_metas, 0, sizeof(s_card_metas));
     s_val_int = s_fill_int = NULL;
@@ -766,13 +763,14 @@ static void on_slider_cct_touch(lv_event_t *e) {
     lv_obj_t *track = lv_event_get_target(e);
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
     float r = calc_horiz_ratio(track);
-    int val = 2700 + (int)lroundf(r * 38.0f) * 100;
-    if (val < 2700) val = 2700;
-    if (val > 6500) val = 6500;
+    const amaran_profile_t *profile = amaran_profile(f->model);
+    int span = profile->max_k - profile->min_k;
+    int val = profile->min_k + (int)lroundf(r * span / 100.0f) * 100;
+    val = amaran_limit_cct(profile, val);
     if ((uint16_t)val == f->cct && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
     f->cct = (uint16_t)val;
 
-    float snapped = (float)(val - 2700) / 3800.0f;
+    float snapped = (float)(val - profile->min_k) / span;
     position_thumb_x(s_thumb_cct, 524, snapped);
     if (s_val_cct) {
         char buf[16];
@@ -781,7 +779,7 @@ static void on_slider_cct_touch(lv_event_t *e) {
     }
     for (int i = 0; i < 5; i++) {
         if (!s_cct_preset_btns[i]) continue;
-        bool act = (k_cct_presets[i] == f->cct);
+        bool act = (amaran_cct_preset(profile, i) == f->cct);
         lv_obj_set_style_bg_color(s_cct_preset_btns[i], act ? COL_AMBER_DARK : COL_BG_CARD, 0);
         lv_obj_set_style_border_color(s_cct_preset_btns[i], act ? COL_AMBER : COL_BORDER, 0);
         lv_obj_t *lbl = lv_obj_get_child(s_cct_preset_btns[i], 0);
@@ -796,18 +794,27 @@ static void on_slider_cct_touch(lv_event_t *e) {
 static void on_cct_preset_click(lv_event_t *e) {
     uint16_t cct = (uint16_t)(uintptr_t)lv_event_get_user_data(e);
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
-    f->cct = cct;
+    f->cct = amaran_limit_cct(amaran_profile(f->model), cct);
     char act[28];
     snprintf(act, sizeof(act), "快捷色温 %uK", cct);
     ble_mock_emit_fixture(f, act, -1);
     render_control_page();
 }
 
+static void format_gm(const fixture_t *f, char *buf, size_t size) {
+    int step = f->gm / 10;
+    const char *side = step > 0 ? "G" : "M";
+    if (!step) snprintf(buf, size, UI_GM_NEUTRAL);
+    else if (fixture_gm_scale(f) == GM_TENTHS) {
+        snprintf(buf, size, UI_GM_TENTHS, step > 0 ? '+' : '-', abs(step) / 10, abs(step) % 10, side);
+    } else snprintf(buf, size, UI_GM_STEPS, step, side);
+}
+
 static void on_slider_gm_touch(lv_event_t *e) {
     lv_obj_t *track = lv_event_get_target(e);
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
     float r = calc_horiz_ratio(track);
-    int val = -100 + (int)lroundf(r * 40.0f) * 5;
+    int val = -100 + (int)lroundf(r * 20.0f) * 10;
     if (val < -100) val = -100;
     if (val > 100) val = 100;
     if ((int8_t)val == f->gm && lv_event_get_code(e) == LV_EVENT_PRESSING) return;
@@ -815,9 +822,7 @@ static void on_slider_gm_touch(lv_event_t *e) {
 
     position_thumb_x(s_thumb_gm, 524, (float)(val + 100) / 200.0f);
     char txt[24];
-    if (val == 0) snprintf(txt, sizeof(txt), "0 (中性)");
-    else if (val > 0) snprintf(txt, sizeof(txt), "+%d G", val);
-    else snprintf(txt, sizeof(txt), "%d M", val);
+    format_gm(f, txt, sizeof(txt));
     if (s_val_gm) lv_label_set_text(s_val_gm, txt);
     char act[32];
     snprintf(act, sizeof(act), "G/M %s", txt);
@@ -1114,6 +1119,55 @@ static void render_empty_no_lights_page(void) {
     lv_obj_set_style_text_font(bl, &ui_font_14, 0);
     lv_obj_set_style_text_color(bl, COL_BG_SCREEN, 0);
     lv_obj_center(bl);
+}
+
+static void on_model_change(lv_event_t *e) {
+    uint8_t slot = (uintptr_t)lv_event_get_user_data(e);
+    amaran_model_t model = lv_dropdown_get_selected(lv_event_get_target(e));
+    if (amaran_mesh_set_model(slot, model) == ESP_OK) {
+        console_model_sync_amaran_cfg();
+    } else {
+        ui_console_show_toast(UI_MODEL_ERROR);
+    }
+    // Defer replacing the dropdown until LVGL has finished handling the click.
+    ui_console_notify_remote_state();
+}
+
+static void create_model_picker(lv_obj_t *parent, const fixture_t *f) {
+    lv_obj_t *picker = lv_dropdown_create(parent);
+    s_model_picker = picker;
+    lv_dropdown_set_options(picker, UI_MODEL_AUTO);
+    for (int i = 1; i < AMARAN_MODEL_COUNT; ++i) {
+        lv_dropdown_add_option(picker, amaran_profile(i)->name, LV_DROPDOWN_POS_LAST);
+    }
+    amaran_model_t manual = amaran_mesh_model_override(f->id);
+    lv_dropdown_set_selected(picker, manual);
+    char title[48];
+    if (f->model) {
+        snprintf(title, sizeof(title), manual ? UI_MODEL_MANUAL : UI_MODEL_DETECTED,
+                 amaran_profile(f->model)->name);
+        lv_dropdown_set_text(picker, title);
+    } else {
+        lv_dropdown_set_text(picker, UI_MODEL_CHOOSE);
+    }
+    lv_obj_set_size(picker, 156, 34);
+    lv_obj_set_style_pad_all(picker, 8, 0);
+    lv_obj_set_style_radius(picker, 8, 0);
+    lv_obj_set_style_bg_color(picker, COL_BG_CARD, 0);
+    lv_obj_set_style_border_color(picker, COL_BORDER, 0);
+    lv_obj_set_style_text_font(picker, &ui_font_12, 0);
+    lv_obj_set_style_text_font(picker, &lv_font_montserrat_14, LV_PART_INDICATOR);
+    lv_obj_set_style_text_color(picker, f->model ? COL_TEXT_SUB : COL_AMBER, 0);
+    lv_obj_t *list = lv_dropdown_get_list(picker);
+    lv_obj_set_style_max_height(list, 380, 0);
+    lv_obj_set_style_text_font(list, &ui_font_14, 0);
+    lv_obj_set_style_text_line_space(list, 24, 0);
+    lv_obj_set_style_bg_color(list, COL_BG_CARD, 0);
+    lv_obj_set_style_border_color(list, COL_BORDER, 0);
+    lv_obj_set_style_text_color(list, COL_TEXT_MAIN, 0);
+    lv_obj_set_style_bg_color(list, COL_AMBER_DARK, LV_PART_SELECTED | LV_STATE_CHECKED);
+    lv_obj_set_style_text_color(list, COL_AMBER, LV_PART_SELECTED | LV_STATE_CHECKED);
+    lv_obj_add_event_cb(picker, on_model_change, LV_EVENT_VALUE_CHANGED, (void *)(uintptr_t)f->id);
 }
 
 // ============================================================================
@@ -1550,6 +1604,8 @@ static void render_control_page(void) {
         lv_obj_center(l);
     }
 
+    if (sel->proto == PROTO_AMARAN_MESH) create_model_picker(phdr, sel);
+
     lv_obj_t *bpwr = lv_obj_create(phdr);
     style_clean_box(bpwr);
     lv_obj_set_size(bpwr, LV_SIZE_CONTENT, 34);
@@ -1585,7 +1641,11 @@ static void render_control_page(void) {
         // 2. CCT gradient slider
         char cct_buf[16];
         snprintf(cct_buf, sizeof(cct_buf), "%uK", sel->cct);
-        lv_obj_t *tr_cct = create_slider_block(body, "色温 CCT (2700K - 6500K)", cct_buf, 52, &s_val_cct);
+        const amaran_profile_t *profile = amaran_profile(sel->model);
+        update_cct_gradient(profile);
+        char range[48];
+        snprintf(range, sizeof(range), UI_CCT_RANGE, profile->min_k, profile->max_k);
+        lv_obj_t *tr_cct = create_slider_block(body, range, cct_buf, 52, &s_val_cct);
         lv_obj_set_style_bg_opa(tr_cct, LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_width(tr_cct, 0, 0);
         if (s_tex_cct) {
@@ -1594,7 +1654,7 @@ static void render_control_page(void) {
             lv_obj_set_pos(img, 0, 0);
             lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
         }
-        float cct_r = (float)(sel->cct - 2700) / 3800.0f;
+        float cct_r = (float)(sel->cct - profile->min_k) / (profile->max_k - profile->min_k);
         s_thumb_cct = create_thumb_line(tr_cct, 52, cct_r);
         lv_obj_add_event_cb(tr_cct, on_slider_cct_touch, LV_EVENT_PRESSED, NULL);
         lv_obj_add_event_cb(tr_cct, on_slider_cct_touch, LV_EVENT_PRESSING, NULL);
@@ -1607,7 +1667,7 @@ static void render_control_page(void) {
         lv_obj_set_flex_align(prow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
         for (int i = 0; i < 5; i++) {
-            bool act = (sel->cct == k_cct_presets[i]);
+            bool act = (sel->cct == amaran_cct_preset(profile, i));
             lv_obj_t *pb = lv_obj_create(prow);
             style_clean_box(pb);
             lv_obj_set_size(pb, 98, 40);
@@ -1617,11 +1677,11 @@ static void render_control_page(void) {
             lv_obj_set_style_border_width(pb, 1, 0);
             lv_obj_set_style_border_color(pb, act ? COL_AMBER : COL_BORDER, 0);
             lv_obj_add_flag(pb, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_add_event_cb(pb, on_cct_preset_click, LV_EVENT_CLICKED, (void *)(uintptr_t)k_cct_presets[i]);
+            lv_obj_add_event_cb(pb, on_cct_preset_click, LV_EVENT_CLICKED, (void *)(uintptr_t)amaran_cct_preset(profile, i));
             s_cct_preset_btns[i] = pb;
 
             char kb[12];
-            snprintf(kb, sizeof(kb), "%uK", k_cct_presets[i]);
+            snprintf(kb, sizeof(kb), "%uK", amaran_cct_preset(profile, i));
             lv_obj_t *kl = lv_label_create(pb);
             lv_label_set_text(kl, kb);
             lv_obj_set_style_text_font(kl, &ui_font_14, 0);
@@ -1629,12 +1689,9 @@ static void render_control_page(void) {
             lv_obj_center(kl);
         }
 
-        // 4. G/M slider for full-color fixtures
-        if (supports_color) {
+        if (fixture_gm_scale(sel) != GM_NONE) {
             char gm_buf[24];
-            if (sel->gm == 0) snprintf(gm_buf, sizeof(gm_buf), "0 (中性)");
-            else if (sel->gm > 0) snprintf(gm_buf, sizeof(gm_buf), "+%d G", sel->gm);
-            else snprintf(gm_buf, sizeof(gm_buf), "%d M", sel->gm);
+            format_gm(sel, gm_buf, sizeof(gm_buf));
 
             lv_obj_t *tr_gm = create_slider_block(body, "绿 / 洋红偏移 (G/M)", gm_buf, 44, &s_val_gm);
             lv_obj_set_style_bg_opa(tr_gm, LV_OPA_TRANSP, 0);
@@ -3195,7 +3252,11 @@ static void render_screen(void) {
 
 static void remote_sync_timer_cb(lv_timer_t *t) {
     (void)t;
-    if (!s_remote_dirty) return;
+    if (amaran_mesh_update_names()) {
+        console_model_sync_amaran_cfg();
+        s_remote_dirty = true;
+    }
+    if (!s_remote_dirty || (s_model_picker && lv_dropdown_is_open(s_model_picker))) return;
     s_remote_dirty = false;
     render_screen();
 }

@@ -4,16 +4,11 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "amaran_telink.h"
+#include "amaran_profile.h"
 
 #define AMARAN_SLOT_COUNT     5
 #define AMARAN_SCAN_MAX_DEVS  12
 #define AMARAN_SCAN_UUID_LEN  16
-
-typedef enum {
-    AMARAN_KIND_RGB_CCT = 0, // Full-color RGBWW (CCT + HSI + Wheel + FX)
-    AMARAN_KIND_BI_COLOR = 1, // Dual-color Bi-Color (CCT + FX)
-    AMARAN_KIND_UNKNOWN = 2,
-} amaran_light_kind_t;
 
 typedef struct {
     bool configured;
@@ -90,6 +85,10 @@ const amaran_mesh_cfg_t *amaran_mesh_get_cfg(void);
 esp_err_t amaran_mesh_set_keys(const uint8_t net_key[16], const uint8_t app_key[16],
                                uint32_t iv_index, uint16_t node_addr);
 esp_err_t amaran_mesh_set_slot(uint8_t slot, uint16_t unicast_addr, const char *opt_name);
+amaran_model_t amaran_mesh_model_override(uint8_t slot);
+amaran_model_t amaran_mesh_model(uint8_t slot);
+esp_err_t amaran_mesh_set_model(uint8_t slot, amaran_model_t model);
+bool amaran_mesh_update_names(void);
 bool amaran_mesh_confirm_color(uint8_t slot, uint16_t addr);
 esp_err_t amaran_mesh_unpair_slot(uint8_t slot);
 esp_err_t amaran_mesh_unpair_all(void);

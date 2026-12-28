@@ -40,8 +40,16 @@ static int64_t now_ms(void) {
     return esp_timer_get_time() / 1000;
 }
 
-static void send_amaran_fixture_real(const fixture_t *f, const char *action) {
-    if (!f || f->proto != PROTO_AMARAN_MESH || f->mesh_addr < 0x0002) return;
+static void send_amaran_fixture_real(const fixture_t *queued, const char *action) {
+    if (!queued || queued->id >= FIXTURE_COUNT) return;
+    const fixture_t *current = &g_console.fixtures[queued->id];
+    // Ignore pending slider events if a different fixture/profile took over this slot.
+    if (!current->paired || current->mesh_addr != queued->mesh_addr ||
+        current->model != queued->model || current->type != queued->type) return;
+    fixture_t output = *queued;
+    fixture_limit_color(&output);
+    const fixture_t *f = &output;
+    if (f->proto != PROTO_AMARAN_MESH || f->mesh_addr < 0x0002) return;
     if (f->id < FIXTURE_COUNT) {
         s_last_local_tx_ms[f->id] = now_ms();
     }
@@ -58,8 +66,7 @@ static void send_amaran_fixture_real(const fixture_t *f, const char *action) {
         } else if (f->mode == LIGHT_MODE_HSI || f->mode == LIGHT_MODE_WHEEL) {
             err = amaran_mesh_send_hsi(f->mesh_addr, f->hue, f->sat, eff);
         } else {
-            int gm = f->type == FIXTURE_TYPE_RGB_CCT ? f->gm : 0;
-            err = amaran_mesh_send_cct(f->mesh_addr, f->cct, eff, gm);
+            err = amaran_mesh_send_cct(f->mesh_addr, f->cct, eff, f->gm);
         }
     }
 
@@ -166,7 +173,7 @@ void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_st
     if (idx < 0 || idx >= FIXTURE_COUNT) return;
 
     fixture_t *f = &g_console.fixtures[idx];
-    if (st->is_hs && f->type != FIXTURE_TYPE_RGB_CCT && amaran_mesh_confirm_color(f->id, src_addr)) {
+    if (st->is_hs && !f->model && f->type != FIXTURE_TYPE_RGB_CCT && amaran_mesh_confirm_color(f->id, src_addr)) {
         f->type = FIXTURE_TYPE_RGB_CCT;
     }
     int64_t t = now_ms();
@@ -180,16 +187,16 @@ void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_st
         uint8_t pct = (uint8_t)((st->intensity + 5) / 10);
         if (pct > 100) pct = 100;
         f->intensity = pct;
-        if (st->is_hs) {
+        if (st->is_hs && f->type == FIXTURE_TYPE_RGB_CCT) {
             if (f->mode != LIGHT_MODE_WHEEL) f->mode = LIGHT_MODE_HSI;
             f->hue = st->hue;
             f->sat = st->sat;
-        } else {
+        } else if (!st->is_hs) {
             f->mode = LIGHT_MODE_CCT;
-            if (st->cct_kelvin >= 2700 && st->cct_kelvin <= 6500) {
+            if (amaran_limit_cct(amaran_profile(f->model), st->cct_kelvin) == st->cct_kelvin) {
                 f->cct = st->cct_kelvin;
             }
-            f->gm = (int8_t)(st->gm * 10);
+            f->gm = fixture_gm_scale(f) == GM_NONE ? 0 : (int8_t)(st->gm * 10);
         }
     }
 

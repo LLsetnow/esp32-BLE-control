@@ -1,8 +1,6 @@
 #include "amaran_mesh.h"
 
 #include <string.h>
-#include <strings.h>
-#include <ctype.h>
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -50,6 +48,17 @@ static const char *TAG = "AMARAN_MESH";
 
 // Internal state
 static amaran_mesh_cfg_t s_cfg;
+
+// Keep cfg_v5 and scene blobs compatible. Bind each override to the paired node.
+#define NVS_KEY_MODELS "models_v1"
+typedef struct {
+    uint16_t addr;
+    uint8_t mac[6];
+    uint8_t model;
+} model_override_t;
+static model_override_t s_models[AMARAN_SLOT_COUNT];
+static bool s_name_probe;
+static bool s_names_pending;
 static amaran_status_cb_t s_status_cb = NULL;
 static bool s_bt_ready = false;
 static bool s_provisioned = false;
@@ -179,38 +188,53 @@ static void unlock_state(void) {
     if (s_lock) xSemaphoreGive(s_lock);
 }
 
+static esp_err_t save_models(nvs_handle_t h) {
+    return nvs_set_blob(h, NVS_KEY_MODELS, s_models, sizeof(s_models));
+}
+
 static esp_err_t save_cfg_nvs(void) {
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
     err = nvs_set_blob(h, NVS_KEY_CFG, &s_cfg, sizeof(s_cfg));
+    if (err == ESP_OK) err = save_models(h);
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     return err;
 }
 
+amaran_model_t amaran_mesh_model_override(uint8_t slot) {
+    if (slot >= AMARAN_SLOT_COUNT || !s_cfg.slot_paired[slot]) return AMARAN_UNKNOWN;
+    const model_override_t *m = &s_models[slot];
+    if (m->addr != s_cfg.slot_addr[slot] || memcmp(m->mac, s_cfg.slot_mac[slot], 6) ||
+        m->model >= AMARAN_MODEL_COUNT) return AMARAN_UNKNOWN;
+    return m->model;
+}
+
+amaran_model_t amaran_mesh_model(uint8_t slot) {
+    if (slot >= AMARAN_SLOT_COUNT || !s_cfg.slot_paired[slot]) return AMARAN_UNKNOWN;
+    amaran_model_t model = amaran_mesh_model_override(slot);
+    return model ? model : amaran_identify(s_cfg.slot_name[slot]);
+}
+
+esp_err_t amaran_mesh_set_model(uint8_t slot, amaran_model_t model) {
+    if (slot >= AMARAN_SLOT_COUNT || !s_cfg.slot_paired[slot] ||
+        (unsigned)model >= AMARAN_MODEL_COUNT) return ESP_ERR_INVALID_ARG;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    model_override_t old = s_models[slot];
+    s_models[slot] = (model_override_t){.addr = s_cfg.slot_addr[slot], .model = model};
+    memcpy(s_models[slot].mac, s_cfg.slot_mac[slot], 6);
+    err = save_models(h);
+    if (err == ESP_OK) err = nvs_commit(h);
+    if (err != ESP_OK) s_models[slot] = old;
+    nvs_close(h);
+    return err;
+}
+
 static amaran_light_kind_t kind_from_name(const char *name) {
-    static const struct {
-        const char *model;
-        amaran_light_kind_t kind;
-    } models[] = {
-        {"25c", AMARAN_KIND_RGB_CCT},
-        {"300c", AMARAN_KIND_RGB_CCT},
-        {"pano 120c", AMARAN_KIND_RGB_CCT},
-        {"25x", AMARAN_KIND_BI_COLOR},
-        {"60x", AMARAN_KIND_BI_COLOR},
-    };
-    for (const char *p = name; *p; p++) {
-        if (p != name && isalnum((unsigned char)p[-1])) continue;
-        for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++) {
-            size_t len = strlen(models[i].model);
-            if (strncasecmp(p, models[i].model, len) == 0 &&
-                !isalnum((unsigned char)p[len])) {
-                return models[i].kind;
-            }
-        }
-    }
-    return AMARAN_KIND_UNKNOWN;
+    return amaran_profile(amaran_identify(name))->kind;
 }
 
 static void migrate_fixture_identity(void) {
@@ -234,6 +258,7 @@ static void migrate_fixture_identity(void) {
 }
 
 static void init_default_standalone_cfg(void) {
+    memset(s_models, 0, sizeof(s_models));
     memset(&s_cfg, 0, sizeof(s_cfg));
     esp_fill_random(s_cfg.net_key, 16);
     esp_fill_random(s_cfg.app_key, 16);
@@ -298,6 +323,9 @@ static void load_cfg_nvs(void) {
                 loaded = migrated = true;
             }
         }
+        size_t size = sizeof(s_models);
+        if (!loaded || nvs_get_blob(h, NVS_KEY_MODELS, s_models, &size) != ESP_OK ||
+            size != sizeof(s_models)) memset(s_models, 0, sizeof(s_models));
         nvs_close(h);
     }
     if (!loaded) {
@@ -464,6 +492,7 @@ void __wrap_bt_mesh_generic_net_recv(struct net_buf_simple *data,
 static void cache_ble_name(const uint8_t addr[6], const char *name, bool complete) {
     if (!name || !name[0]) return;
     lock_state();
+    if (complete) s_names_pending = true;
     for (int i = 0; i < NAME_CACHE_MAX; i++) {
         if (s_name_cache[i].used && memcmp(s_name_cache[i].addr, addr, 6) == 0) {
             if (s_name_cache[i].complete && !complete) {
@@ -496,6 +525,32 @@ static void cache_ble_name(const uint8_t addr[6], const char *name, bool complet
     unlock_state();
 }
 
+// Commit discoveries from the UI task, outside the BLE callback.
+bool amaran_mesh_update_names(void) {
+    lock_state();
+    bool changed = false;
+    if (s_names_pending) {
+        s_names_pending = false;
+        for (int i = 0; i < AMARAN_SLOT_COUNT; ++i) {
+            if (!s_cfg.slot_paired[i] || s_cfg.slot_name[i][0]) continue;
+            for (int j = 0; j < NAME_CACHE_MAX; ++j) {
+                if (!s_name_cache[j].used || !s_name_cache[j].complete ||
+                    memcmp(s_name_cache[j].addr, s_cfg.slot_mac[i], 6)) continue;
+                const char *name = s_name_cache[j].name;
+                amaran_light_kind_t kind = kind_from_name(name);
+                if (kind == AMARAN_KIND_UNKNOWN) break;
+                snprintf(s_cfg.slot_name[i], sizeof(s_cfg.slot_name[i]), "%s", name);
+                s_cfg.slot_kind[i] = kind;
+                changed = true;
+                break;
+            }
+        }
+    }
+    unlock_state();
+    if (changed && save_cfg_nvs() != ESP_OK) ESP_LOGW(TAG, "Could not persist BLE names");
+    return changed;
+}
+
 static void lookup_ble_name_locked(const uint8_t addr[6], char *out, size_t out_sz) {
     for (int i = 0; i < NAME_CACHE_MAX; i++) {
         if (s_name_cache[i].used && memcmp(s_name_cache[i].addr, addr, 6) == 0) {
@@ -507,7 +562,7 @@ static void lookup_ble_name_locked(const uint8_t addr[6], char *out, size_t out_
 
 static void ble_scan_cb(esp_ble_mesh_ble_cb_event_t event,
                         esp_ble_mesh_ble_cb_param_t *param) {
-    if (event != ESP_BLE_MESH_SCAN_BLE_ADVERTISING_PKT_EVT || !s_scanning) return;
+    if (event != ESP_BLE_MESH_SCAN_BLE_ADVERTISING_PKT_EVT || (!s_scanning && !s_name_probe)) return;
 
     const esp_ble_mesh_ble_adv_rpt_t *rpt = &param->scan_ble_adv_pkt;
     if (!rpt->data || rpt->length < 2) return;
@@ -666,12 +721,20 @@ static void finish_pairing_success(void) {
     uint16_t addr = s_pair.assigned_addr;
 
     if (slot < AMARAN_SLOT_COUNT) {
+        bool same_device = s_cfg.slot_paired[slot] && !memcmp(s_cfg.slot_mac[slot], s_pair.addr, 6);
+        if (!same_device) {
+            s_models[slot] = (model_override_t){0};
+        } else {
+            s_models[slot].addr = addr;
+        }
         s_cfg.slot_paired[slot] = true;
         s_cfg.slot_addr[slot]   = addr;
         s_cfg.slot_kind[slot]   = s_pair.detected_kind;
         memcpy(s_cfg.slot_mac[slot], s_pair.addr, 6);
 
-        snprintf(s_cfg.slot_name[slot], sizeof(s_cfg.slot_name[slot]), "%s", s_pair.ble_name);
+        if (!same_device || s_pair.ble_name[0]) {
+            snprintf(s_cfg.slot_name[slot], sizeof(s_cfg.slot_name[slot]), "%s", s_pair.ble_name);
+        }
         save_cfg_nvs();
     }
 
@@ -684,7 +747,9 @@ static void finish_pairing_success(void) {
     }
     unlock_state();
 
-    const char *kind_label = s_pair.detected_kind == AMARAN_KIND_RGB_CCT ? "全彩 RGB" :
+    const amaran_profile_t *profile = amaran_profile(amaran_mesh_model(slot));
+    const char *kind_label = profile->name[0] ? profile->name :
+                             s_pair.detected_kind == AMARAN_KIND_RGB_CCT ? "全彩 RGB" :
                              s_pair.detected_kind == AMARAN_KIND_BI_COLOR ? "双色温" : "类型待确认";
     char msg[80];
     snprintf(msg, sizeof(msg), "配对成功！%s (0x%04X)", kind_label, addr);
@@ -1153,7 +1218,21 @@ static void refresh_timer_cb(void *arg) {
 
 static void mesh_poll_task(void *arg) {
     (void)arg;
+    // Give already-paired, unnamed lights a chance to advertise a complete name.
+    lock_state();
+    for (int i = 0; i < AMARAN_SLOT_COUNT && !s_scanning; ++i) {
+        if (s_cfg.slot_paired[i] && !s_cfg.slot_name[i][0]) {
+            esp_ble_mesh_ble_scan_param_t sp = {0};
+            s_name_probe = esp_ble_mesh_start_ble_scanning(&sp) == ESP_OK;
+            break;
+        }
+    }
+    unlock_state();
     vTaskDelay(pdMS_TO_TICKS(5000));
+    lock_state();
+    if (s_name_probe && !s_scanning) esp_ble_mesh_stop_ble_scanning();
+    s_name_probe = false;
+    unlock_state();
     for (;;) {
         lock_state();
         bool pairing_active = amaran_pair_is_active(s_pair.state);
@@ -1283,6 +1362,7 @@ esp_err_t amaran_mesh_set_keys(const uint8_t net_key[16], const uint8_t app_key[
 esp_err_t amaran_mesh_set_slot(uint8_t slot, uint16_t unicast_addr, const char *opt_name) {
     if (slot >= AMARAN_SLOT_COUNT) return ESP_ERR_INVALID_ARG;
     if (s_cfg.slot_addr[slot] != unicast_addr || !s_cfg.slot_paired[slot]) {
+        s_models[slot] = (model_override_t){0};
         s_cfg.slot_kind[slot] = AMARAN_KIND_UNKNOWN;
         s_cfg.slot_name[slot][0] = '\0';
         memset(s_cfg.slot_mac[slot], 0, sizeof(s_cfg.slot_mac[slot]));
@@ -1317,6 +1397,7 @@ bool amaran_mesh_confirm_color(uint8_t slot, uint16_t addr) {
 esp_err_t amaran_mesh_unpair_slot(uint8_t slot) {
     if (slot >= AMARAN_SLOT_COUNT) return ESP_ERR_INVALID_ARG;
     uint16_t old_addr = s_cfg.slot_addr[slot];
+    s_models[slot] = (model_override_t){0};
     s_cfg.slot_paired[slot] = false;
     s_cfg.slot_addr[slot] = 0;
     s_cfg.slot_name[slot][0] = '\0';
@@ -1329,6 +1410,7 @@ esp_err_t amaran_mesh_unpair_slot(uint8_t slot) {
 esp_err_t amaran_mesh_unpair_all(void) {
     for (int i = 0; i < AMARAN_SLOT_COUNT; i++) {
         uint16_t old_addr = s_cfg.slot_addr[i];
+        s_models[i] = (model_override_t){0};
         s_cfg.slot_paired[i] = false;
         s_cfg.slot_addr[i] = 0;
         s_cfg.slot_name[i][0] = '\0';
@@ -1354,6 +1436,8 @@ esp_err_t amaran_mesh_scan_start(void) {
 
     lock_state();
     memset(s_scan_list, 0, sizeof(s_scan_list));
+    bool already_scanning = s_name_probe;
+    s_name_probe = false;
     s_scanning = true;
     if (s_pair.state == AMARAN_PAIR_DONE || s_pair.state == AMARAN_PAIR_FAILED) {
         s_pair.state = AMARAN_PAIR_IDLE;
@@ -1363,7 +1447,7 @@ esp_err_t amaran_mesh_scan_start(void) {
 
     // Also start normal BLE scan callback so we pick up human-readable BLE Local Names
     esp_ble_mesh_ble_scan_param_t sp = { .duration = 0 }; // 0 = continuous until stop
-    esp_err_t err = esp_ble_mesh_start_ble_scanning(&sp);
+    esp_err_t err = already_scanning ? ESP_OK : esp_ble_mesh_start_ble_scanning(&sp);
     ESP_LOGI(TAG, "BLE Mesh unprovisioned scan STARTED (ble_name_scan=%s)", esp_err_to_name(err));
     return ESP_OK;
 }
