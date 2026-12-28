@@ -10,7 +10,7 @@
 python3 -m http.server 8787 --bind 127.0.0.1 --directory web
 ```
 
-在桌面 Chrome 或 Edge 打开 <http://localhost:8787>。实际硬件测试需要浏览器提供 Web Bluetooth / Web Serial 支持，并由用户主动选择设备。公开部署时应使用 HTTPS；静态服务即可，无需数据库。当前没有部署或公开上传服务。
+在桌面 Chrome 或 Edge 打开 <http://localhost:8787>。实际硬件测试需要浏览器提供 Web Bluetooth / Web Serial 支持，并由用户主动选择设备。公开部署时应使用 HTTPS；静态服务即可，无需数据库。已使用 GitHub Pages 部署；没有公开上传服务。
 
 ## 模式 A：网页直连灯具
 
@@ -51,3 +51,10 @@ node web/tests/browser-smoke.cjs
 ## v0.2.0 深度诊断与型号目录
 
 厂商 → 系列 → 型号三级联动共收录 194 个候选型号。Amaran / Godox 从已发布固件型号表整理，Nanlite / NANLUX 用于标识调查对象，不代表已经实测或支持。报告 schema 2 默认记录深度诊断结果、每个服务的耗时、只读查询是否实际发出、有效的亮度反馈及固件命令时间线；未知原始回包只计数，不导出任意十六进制内容或密钥。测试者必须主动选择自己的设备；网页不连接其他设备、不会自动上传。
+
+
+## v0.3.0 南光固件同步
+
+以固件提交 `74f0b73` 的 `main/nanlite.c` 和 `main/debug_bridge.c` 为基线，目录中的 46 个 Nanlite/NANLUX 固件候选配置和调查专用型号均有明确的证据状态。PavoTube II 6C 的两种协议与 FS-300B 的公开 Mesh 记录不等于本固件通过实物验收；首代 15C/30C 没有内置蓝牙。
+
+报告 schema 3 保留旧版字段，增添型号证据状态、固件 STATE 的白名单传输类型、已知目录型号与配置范围，以及 SCAN_DEV 的 BLE-UART 承载、网络归类和可恢复标志。未知设备名称、MAC、节点地址、密钥仍然不会自动导出。网站不通过网页重现专有 Mesh 配网鉴权；仅支持原先明确授权的 6C UART 只读查询以及实际固件扫描。没有南光真机测试。

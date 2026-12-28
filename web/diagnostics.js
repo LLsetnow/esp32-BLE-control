@@ -1,5 +1,6 @@
-export const WEB_VERSION = '0.2.0';
-export const BASE_COMMIT = 'ffbe3572e9b1132ea8d0776e26ded6c283d1c80b';
+import { CATALOG, isKnownCatalogModel, modelEvidence } from './catalog.js?v=0.3.0';
+export const WEB_VERSION = '0.3.0';
+export const BASE_COMMIT = '74f0b73364935a7013425aa1ff028c6d7789ff1b';
 export const SERVICES = [
   { id: '00001827-0000-1000-8000-00805f9b34fb', name: 'Mesh Provisioning', kind: 'mesh' },
   { id: '00001828-0000-1000-8000-00805f9b34fb', name: 'Mesh Proxy', kind: 'mesh' },
@@ -11,6 +12,19 @@ export const SERVICES = [
 export const SERVICE_IDS = SERVICES.map(s => s.id);
 export const COMMANDS = Object.freeze(['STATE','MESH STATUS','MESH SCAN ON','MESH SCAN LIST','MESH SCAN OFF']);
 const numeric = (obj, keys) => Object.fromEntries(keys.filter(k => typeof obj?.[k] === 'number' && Number.isFinite(obj[k])).map(k=>[k,obj[k]]));
+const TRANSPORTS = ['none','sidus','godox','nanlite-uart','nanlite-mesh','nanlite-mesh-full'];
+const BEARERS = ['PB-ADV','PB-GATT','BLE-UART','GATT','UART','-'];
+const BRANDS = ['amaran','sidus','godox','nanlite','unknown','conflict'];
+function safeState(obj) {
+  const out=numeric(obj,['t_ms','frames','flips','reads','timeouts','vsync','psram_kb','sram_kb']);
+  if(TRANSPORTS.includes(obj?.transport)) out.transport=obj.transport;
+  if(isKnownCatalogModel(obj?.model)) out.model=obj.model;
+  if([0,1].includes(obj?.manual)) out.manual=!!obj.manual;
+  else if(typeof obj?.manual==='boolean') out.manual=obj.manual;
+  if(Number.isInteger(obj?.min_k)&&obj.min_k>=1000&&obj.min_k<=20000) out.min_k=obj.min_k;
+  if(Number.isInteger(obj?.max_k)&&obj.max_k>=1000&&obj.max_k<=20000) out.max_k=obj.max_k;
+  return out;
+}
 const clean = s => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,64);
 export function classify(entries) {
   const found = new Set(entries.filter(x=>x.status==='found').map(x=>x.id.toLowerCase()));
@@ -31,7 +45,7 @@ export function parseFirmwareLine(line) {
     try {
       const obj=JSON.parse(line.slice(prefix.length));
       if (!obj || typeof obj!=='object' || Array.isArray(obj)) return null;
-      const value=numeric(obj,keys);
+      const value=type==='state'?safeState(obj):numeric(obj,keys);
       if(type==='mesh' && Array.isArray(obj.slots)) value.online=obj.slots.filter(x=>x?.on===1).length;
       return {type,value};
     } catch {return {type:'invalid',value:type};}
@@ -43,7 +57,11 @@ export function parseFirmwareLine(line) {
     const bearer=(line.match(/\bbearer=([\w-]+)(?=\s|$)/)||[])[1]||'-';
     const model=(line.match(/\bmodel=(.*?)\s+manual=/)||[])[1]||'-';
     const pairable=(line.match(/\bpairable=([01])(?=\s|$)/)||[])[1];
-    return {type:'device',value:{index:Number(m[1]),brand,model:clean(model),rssi:Number.isFinite(rssi)?rssi:null,bearer:clean(bearer),pairable:pairable===undefined?null:pairable==='1'}};
+    const manual=(line.match(/\bmanual=([01])(?=\s|$)/)||[])[1];
+    const net=(line.match(/\bnet=(same|other|-)(?=\s|$)/)||[])[1];
+    const restore=(line.match(/\brestore=([01])(?=\s|$)/)||[])[1];
+    const ver=line.match(/\bver=(\d+)-(\d+):(\d+)(?=\s|$)/);
+    return {type:'device',value:{index:Number(m[1]),brand,model:clean(model),rssi:Number.isFinite(rssi)?rssi:null,bearer:BEARERS.includes(bearer)?bearer:'-',pairable:pairable===undefined?null:pairable==='1',manual:manual===undefined?null:manual==='1',network:net||null,restore:restore===undefined?null:restore==='1',live_profile:ver&&Number(ver[1])>=1000&&Number(ver[2])<=20000&&Number(ver[2])>=Number(ver[1])&&Number(ver[3])<=2?{min_k:Number(ver[1]),max_k:Number(ver[2]),kind:Number(ver[3])}:null}};
   }
   if ((m=line.match(/^OK:MESH_SCAN=([01])\s*$/))) return {type:'scan',value:m[1]==='1'};
   if (/^ERR:/.test(line)) return {type:'error',value:'固件返回错误（原始内容不导出）'};
@@ -59,12 +77,12 @@ export function makeReport({ble, firmware, brand='',series='',fixtureModel='',mo
     id:s.id,status:['found','unavailable','timeout'].includes(s.status)?s.status:'unavailable',
     elapsed_ms:Number.isFinite(s.elapsedMs)?Math.round(s.elapsedMs):null,characteristics:(s.characteristics||[]).map(c=>({uuid:String(c.uuid).toLowerCase(),read:!!c.read,write:!!c.write,notify:!!c.notify})).filter(c=>/^[0-9a-f-]{36}$/.test(c.uuid))
   }));
-  return {schema:2,diagnostic_mode:'deep',web_version:WEB_VERSION,source_base_commit:BASE_COMMIT,created_at:date.toISOString(),
+  return {schema:3,diagnostic_mode:'deep',web_version:WEB_VERSION,source_base_commit:BASE_COMMIT,created_at:date.toISOString(),
     environment:{secure:!!environment.secure,web_bluetooth:!!environment.bluetooth,web_serial:!!environment.serial},
-    declared_brand:sanitizeText(brand,64),declared_series:sanitizeText(series,64),declared_model:sanitizeText(fixtureModel||model,64),model_detail:sanitizeText(model,64),notes:sanitizeText(notes),firmware_label:sanitizeText(firmwareLabel,64),
-    browser_ble:{selected:!!ble?.selected,connected:!!ble?.connected,ever_connected:!!ble?.everConnected,connect_ms:Number.isFinite(ble?.connectMs)?Math.round(ble.connectMs):null,services:mapped,protocol:classify(mapped).kind,probe_results:cleanProbes(ble?.probes),error:ble?.error?sanitizeText(ble.error,64):null},
-    firmware_serial:{opened:!!firmware?.opened,ever_opened:!!firmware?.everOpened,mesh:firmware?.mesh?numeric(firmware.mesh,['bt','cfg','prov','local','scan','tx','tx_err','rx','paired','online']):null,state:firmware?.state?numeric(firmware.state,['t_ms','frames','flips','reads','timeouts','vsync','psram_kb','sram_kb']):null,scan_count:Number.isFinite(firmware?.count)?firmware.count:null,events:cleanFirmwareEvents(firmware?.events),scan_devices:(firmware?.devices||[]).map(d=>({index:d.index,brand:['amaran','sidus','godox','nanlite','unknown','conflict'].includes(d.brand)?d.brand:'unknown',bearer:['PB-ADV','PB-GATT','GATT','UART','-'].includes(d.bearer)?d.bearer:'-',rssi:Number.isFinite(d.rssi)?d.rssi:null,pairable:typeof d.pairable==='boolean'?d.pairable:null}))},
-    limitations:['Browser GATT connection is not proof of firmware or proprietary control.','Firmware discovery does not prove pairing or command success.','No raw logs, fixture names or identifiers exported automatically.']
+    declared_model_evidence:modelEvidence(brand,fixtureModel).status,declared_brand:sanitizeText(brand,64),declared_series:sanitizeText(series,64),declared_model:sanitizeText(fixtureModel||model,64),model_detail:sanitizeText(model,64),notes:sanitizeText(notes),firmware_label:sanitizeText(firmwareLabel,64),
+    browser_ble:{declared_at_connect:ble?.declaredAtConnect&&Object.hasOwn(CATALOG,ble.declaredAtConnect.brand)?{brand:ble.declaredAtConnect.brand,model:isKnownCatalogModel(ble.declaredAtConnect.model)?ble.declaredAtConnect.model:null}:null,selected:!!ble?.selected,connected:!!ble?.connected,ever_connected:!!ble?.everConnected,connect_ms:Number.isFinite(ble?.connectMs)?Math.round(ble.connectMs):null,services:mapped,protocol:classify(mapped).kind,probe_results:cleanProbes(ble?.probes),error:ble?.error?sanitizeText(ble.error,64):null},
+    firmware_serial:{opened:!!firmware?.opened,ever_opened:!!firmware?.everOpened,mesh:firmware?.mesh?numeric(firmware.mesh,['bt','cfg','prov','local','scan','tx','tx_err','rx','paired','online']):null,state:firmware?.state?safeState(firmware.state):null,scan_count:Number.isFinite(firmware?.count)?firmware.count:null,events:cleanFirmwareEvents(firmware?.events),scan_devices:(firmware?.devices||[]).map(d=>({index:d.index,brand:BRANDS.includes(d.brand)?d.brand:'unknown',model:isKnownCatalogModel(d.model)?d.model:null,bearer:BEARERS.includes(d.bearer)?d.bearer:'-',rssi:Number.isFinite(d.rssi)?d.rssi:null,pairable:typeof d.pairable==='boolean'?d.pairable:null,manual:typeof d.manual==='boolean'?d.manual:null,network:['same','other','-'].includes(d.network)?d.network:null,restore:typeof d.restore==='boolean'?d.restore:null,live_profile:d.live_profile&&Number.isInteger(d.live_profile.min_k)&&Number.isInteger(d.live_profile.max_k)&&d.live_profile.min_k>=1000&&d.live_profile.max_k<=20000&&d.live_profile.max_k>=d.live_profile.min_k&&[0,1,2].includes(d.live_profile.kind)?{min_k:d.live_profile.min_k,max_k:d.live_profile.max_k,kind:d.live_profile.kind}:null}))},
+    limitations:['Browser GATT connection is not proof of firmware or proprietary control.','Firmware discovery does not prove pairing or command success.','No raw logs, Bluetooth device names or addresses exported automatically.']
   };
 }
 

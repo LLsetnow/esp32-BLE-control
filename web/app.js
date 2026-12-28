@@ -1,8 +1,9 @@
-import {WEB_VERSION,BASE_COMMIT,SERVICES,SERVICE_IDS,COMMANDS,classify,parseFirmwareLine,makeReport,uartReadBrightness,validateBrightnessResponse,hex} from './diagnostics.js?v=0.2.0';
-import {CATALOG} from './catalog.js?v=0.2.0';
+import {WEB_VERSION,BASE_COMMIT,SERVICES,SERVICE_IDS,COMMANDS,classify,parseFirmwareLine,makeReport,uartReadBrightness,validateBrightnessResponse,hex} from './diagnostics.js?v=0.3.0';
+import {CATALOG,modelEvidence} from './catalog.js?v=0.3.0';
 const $=id=>document.getElementById(id);
 function fillSelect(el,options,placeholder){el.replaceChildren();el.add(new Option(placeholder,''));for(const v of options)el.add(new Option(v,v));el.disabled=!options.length}
-function initCatalog(){fillSelect($('brand'),Object.keys(CATALOG),'请选择厂商');$('brand').addEventListener('change',()=>{const series=Object.keys(CATALOG[$('brand').value]||{});fillSelect($('series'),[...series,'其他 / 未知'],'请选择系列');fillSelect($('fixtureModel'),[],'请先选择系列')});$('series').addEventListener('change',()=>{const models=CATALOG[$('brand').value]?.[$('series').value]||[];fillSelect($('fixtureModel'),[...models,'其他 / 未知'],'请选择型号')});}
+function updateModelEvidence(){text('modelEvidence',modelEvidence($('brand').value,$('fixtureModel').value).label)}
+function initCatalog(){fillSelect($('brand'),Object.keys(CATALOG),'请选择厂商');$('brand').addEventListener('change',()=>{const series=Object.keys(CATALOG[$('brand').value]||{});fillSelect($('series'),[...series,'其他 / 未知'],'请选择系列');fillSelect($('fixtureModel'),[],'请先选择系列');updateModelEvidence()});$('series').addEventListener('change',()=>{const models=CATALOG[$('brand').value]?.[$('series').value]||[];fillSelect($('fixtureModel'),[...models,'其他 / 未知'],'请选择型号');updateModelEvidence()});$('fixtureModel').addEventListener('change',updateModelEvidence);updateModelEvidence()}
 const ui={mode:'ble',bleBusy:false,serialBusy:false,serialScan:false};
 let ble={},fw={},device=null,server=null,port=null,reader=null,writer=null,readTask=null,serialBuffer='',serialClosing=false,scanGeneration=0;
 const environment={secure:window.isSecureContext,bluetooth:!!navigator.bluetooth,serial:!!navigator.serial};
@@ -31,11 +32,12 @@ async function chooseBle(){
  if(ui.bleBusy||ble.connected)return;
  // requestDevice must run in the direct click activation, before any awaited work.
  if(device){device.removeEventListener('gattserverdisconnected',onBleDisconnected);try{if(device.gatt?.connected)device.gatt.disconnect()}catch{}device=null;server=null}
+ const declared={brand:$('brand').value,model:$('fixtureModel').value};
  clearBle();ui.bleBusy=true;buttons();step('stepSelect','pending');pill('bleStatus','等待选择','warn');
  try{
   const options=$('filter').value==='all'?{acceptAllDevices:true,optionalServices:SERVICE_IDS}:{filters:SERVICES.filter(x=>x.kind!=='info').map(x=>({services:[x.id]})),optionalServices:SERVICE_IDS};
   const picked=await navigator.bluetooth.requestDevice(options);
-  device=picked;ble.selected=true;text('deviceName',picked.name||'未广播名称');step('stepSelect','done');step('stepConnect','pending');pill('bleStatus','正在连接','warn');log('设备已由本地用户授权选择');
+  device=picked;ble.selected=true;ble.declaredAtConnect=declared;text('deviceName',picked.name||'未广播名称');step('stepSelect','done');step('stepConnect','pending');pill('bleStatus','正在连接','warn');log('设备已由本地用户授权选择');
   picked.addEventListener('gattserverdisconnected',onBleDisconnected);
   if(!picked.gatt)throw Object.assign(new Error('gatt unavailable'),{name:'NotSupportedError'});
   const start=performance.now();
@@ -51,11 +53,11 @@ async function chooseBle(){
    }catch(e){entry.status=e?.name==='TimeoutError'?'timeout':'unavailable';if(entry.status==='timeout'){entry.elapsedMs=performance.now()-serviceStart;ble.services.push(entry);showServices();log('一次服务读取超时，停止继续探测',true);break}}
    entry.elapsedMs=performance.now()-serviceStart;ble.services.push(entry);showServices();
   }
-  if(device===picked && server?.connected){step('stepDiscover','done');pill('bleStatus','深度诊断中','warn');await deepProbe(picked,discovered);if(device===picked && server?.connected){pill('bleStatus','已连接','green');log('深度诊断结束；未更改灯具设置')}}
+  if(device===picked && server?.connected){step('stepDiscover','done');pill('bleStatus','深度诊断中','warn');await deepProbe(picked,discovered,declared);if(device===picked && server?.connected){pill('bleStatus','已连接','green');log('深度诊断结束；未更改灯具设置')}}
  }catch(e){ble.error=errorKind(e);ble.connected=false;pill('bleStatus',ble.error==='NotFoundError'?'未选择设备':'连接未完成','error');log(ble.error==='NotFoundError'?'设备选择已取消或未发现设备':'连接错误：'+ble.error,true);if(device?.gatt?.connected)device.gatt.disconnect()}
  finally{ui.bleBusy=false;buttons()}
 }
-async function deepProbe(picked,discovered){
+async function deepProbe(picked,discovered,declared){
  const summary=[];let started=performance.now();
  const battery=discovered.get(SERVICES[5].id);
  if(battery){try{const c=await timed(battery.getCharacteristic(0x2a19),2000);if(!c.properties.read)throw Error('not readable');const v=await timed(c.readValue(),2000);const value=v.byteLength===1?v.getUint8(0):-1;if(value<0||value>100)throw Error('invalid value');ble.probes.push({kind:'battery',status:'ok',value,elapsedMs:performance.now()-started});summary.push('电量 '+value+'%')}catch(e){ble.probes.push({kind:'battery',status:e.name==='TimeoutError'?'timeout':'unavailable',elapsedMs:performance.now()-started});summary.push('电量未取得')}}
@@ -63,7 +65,7 @@ async function deepProbe(picked,discovered){
  const uart=discovered.get(SERVICES[2].id);
  // Do not send experimental private commands to an arbitrary USR-IOT peripheral.
  // Exactly one documented Nanlite model must be explicitly declared by the tester.
- const opted=$('brand').value==='Nanlite 南光'&&$('fixtureModel').value==='PavoTube II 6C';
+ const opted=declared.brand==='Nanlite 南光'&&declared.model==='PavoTube II 6C';
  if(uart&&opted&&device===picked&&server?.connected){
   const sequence=crypto.getRandomValues(new Uint8Array(1))[0];started=performance.now();let rx,listener,count=0,sent=false;
   try{
@@ -91,8 +93,9 @@ async function deepProbe(picked,discovered){
  }else{ble.probes.push({kind:'uart_brightness',status:'skipped'});summary.push('专有协议只读查询尚未适用；未自动写入')}
  text('deepResult','深度诊断：'+summary.join('；')+'。原始未知报文、认证与 Mesh 密钥不会导出。');
 }
-function clearFw(){fw={opened:false,everOpened:false,events:[],devices:[],count:null,state:null,mesh:null};text('fwBt','—');text('fwPaired','—');text('fwTx','—');text('fwCount','—');pill('serialStatus','未连接');pill('scanStatus','未扫描');emptyBody('scanBody',5,'等待固件扫描返回结果。')}
+function clearFw(){fw={opened:false,everOpened:false,events:[],devices:[],count:null,state:null,mesh:null};text('fwBt','—');text('fwPaired','—');text('fwTx','—');text('fwCount','—');text('fwTransport','—');text('fwModel','—');pill('serialStatus','未连接');pill('scanStatus','未扫描');emptyBody('scanBody',5,'等待固件扫描返回结果。')}
 function renderFw(){
+ const st=fw.state;if(st){text('fwTransport',st.transport??'旧版固件未提供');text('fwModel',st.model?st.model+(st.manual?'（手动配置）':''):'—')}
  const m=fw.mesh;if(m){text('fwBt',m.bt===1?'已就绪':m.bt===0?'未就绪':'—');text('fwPaired',(m.paired??'—')+' / '+(m.online??'—'));text('fwTx',[m.tx,m.tx_err,m.rx].map(x=>x??'—').join(' / '))}
  if(fw.count!==null)text('fwCount',fw.count+' 台（固件返回）');
  if(!fw.devices.length){emptyBody('scanBody',5,fw.count===0?'固件返回 0 台。请检查灯具开机、蓝牙及广播状态。':'等待固件扫描列表。');return}
@@ -129,7 +132,7 @@ async function scanSerial(){if(!fw.opened||ui.serialBusy||ui.serialScan)return;c
 function getReport(){return makeReport({ble,firmware:fw,brand:$('brand').value,series:$('series').value,fixtureModel:$('fixtureModel').value,model:$('model').value,notes:$('notes').value,firmwareLabel:$('firmwareLabel').value,environment})}
 function exportReport(){const blob=new Blob([JSON.stringify(getReport(),null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='ble-lighting-diagnostic-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);log('诊断报告已导出（未上传）')}
 $('bleTab').addEventListener('click',()=>mode('ble'));$('serialTab').addEventListener('click',()=>mode('serial'));$('choose').addEventListener('click',chooseBle);$('disconnect').addEventListener('click',closeBle);$('serialConnect').addEventListener('click',openSerial);$('serialDisconnect').addEventListener('click',closeSerial);$('serialState').addEventListener('click',()=>oneCommand('STATE'));$('serialMesh').addEventListener('click',()=>oneCommand('MESH STATUS'));$('serialList').addEventListener('click',()=>oneCommand('MESH SCAN LIST'));$('serialScan').addEventListener('click',scanSerial);$('export').addEventListener('click',exportReport);
-$('clear').addEventListener('click',()=>{if(device||port)return;clearBle();clearFw();$('brand').value='';fillSelect($('series'),[],'请先选择厂商');fillSelect($('fixtureModel'),[],'请先选择系列');$('model').value='';$('notes').value='';$('firmwareLabel').value='';$('log').replaceChildren();log('已清除本次诊断记录');buttons()});
+$('clear').addEventListener('click',()=>{if(device||port)return;clearBle();clearFw();$('brand').value='';fillSelect($('series'),[],'请先选择厂商');fillSelect($('fixtureModel'),[],'请先选择系列');$('model').value='';updateModelEvidence();$('notes').value='';$('firmwareLabel').value='';$('log').replaceChildren();log('已清除本次诊断记录');buttons()});
 if(navigator.serial)navigator.serial.addEventListener('disconnect',e=>{if(e.target===port||e.port===port){log('开发板连接断开',true);void closeSerial()}});
 window.addEventListener('pagehide',()=>{try{if(device?.gatt?.connected)device.gatt.disconnect()}catch{}});
 text('webVersion',WEB_VERSION);text('baseCommit',BASE_COMMIT.slice(0,7));initCatalog();clearBle();clearFw();capabilities();buttons();log('诊断台已就绪');
