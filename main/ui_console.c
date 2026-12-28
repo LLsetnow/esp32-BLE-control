@@ -1794,19 +1794,27 @@ static void populate_control_panel(lv_obj_t *panel) {
         lv_obj_center(l);
     }
 
-    if (sel->proto == PROTO_AMARAN_MESH) create_model_picker(phdr, sel);
+    // Keep the fixture picker and power button grouped on the right so the
+    // dropdown stays at a fixed x-position across RGB, bi-color, and Godox lights.
+    lv_obj_t *rg = lv_obj_create(phdr);
+    style_clean_box(rg);
+    lv_obj_set_size(rg, LV_SIZE_CONTENT, 34);
+    lv_obj_set_flex_flow(rg, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(rg, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(rg, 10, 0);
+
+    if (sel->proto == PROTO_AMARAN_MESH) create_model_picker(rg, sel);
     if (sel->proto == PROTO_GODOX_MESH && sel_online && !g_console.blackout) {
-        s_model_picker = lv_dropdown_create(phdr);
+        s_model_picker = lv_dropdown_create(rg);
         lv_dropdown_set_options(s_model_picker, UI_POWER_OPTIONS);
         lv_dropdown_set_text(s_model_picker, UI_POWER_CONFIRM);
         style_fixture_picker(s_model_picker, sel->power_source == GD_POWER_UNKNOWN);
         lv_obj_add_event_cb(s_model_picker, on_power_confirm, LV_EVENT_VALUE_CHANGED, sel);
     }
 
-    lv_obj_t *bpwr = lv_obj_create(phdr);
+    lv_obj_t *bpwr = lv_obj_create(rg);
     style_clean_box(bpwr);
-    lv_obj_set_size(bpwr, LV_SIZE_CONTENT, 34);
-    lv_obj_set_style_pad_hor(bpwr, 14, 0);
+    lv_obj_set_size(bpwr, 108, 34);
     lv_obj_set_style_radius(bpwr, 8, 0);
     lv_obj_set_style_bg_color(bpwr, pwr_on ? COL_GREEN_DARK : COL_BG_CARD, 0);
     lv_obj_set_style_bg_opa(bpwr, LV_OPA_COVER, 0);
