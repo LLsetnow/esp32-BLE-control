@@ -1,6 +1,6 @@
-import { CATALOG, isKnownCatalogModel, modelEvidence } from './catalog.js?v=0.6.0';
-export const WEB_VERSION = '0.6.0';
-export const BASE_COMMIT = '74f0b73364935a7013425aa1ff028c6d7789ff1b';
+import { CATALOG, isKnownCatalogModel, modelEvidence } from './catalog.js?v=0.6.1';
+export const WEB_VERSION = '0.6.1';
+export const BASE_COMMIT = '3f10ce034d4bf0fa6e547b9a3f978fcaad364575';
 export const SERVICES = [
   { id: '00001827-0000-1000-8000-00805f9b34fb', name: 'Mesh Provisioning', kind: 'mesh' },
   { id: '00001828-0000-1000-8000-00805f9b34fb', name: 'Mesh Proxy', kind: 'mesh' },
@@ -170,6 +170,17 @@ export function identifyFixture({info={},advertisement={},name=''}={}){
  if(advertisement.sidusHint||/\bslck\b|\bsidus\b/i.test(name))return {status:'brand-only',brand:null,model:null,source:'sidus-hint'};
  return {status:'unknown',brand:null,model:null,source:'none'};
 }
+// The UART service is shared by unrelated devices. A declaration permits
+// probing only when available device evidence does not contradict it.
+export function allowsUartProbe(ble) {
+ const declared=ble?.declaredAtConnect;
+ if(declared?.brand!==ID_BRANDS[2]||declared.model!=='PavoTube II 6C')return false;
+ const id=identifyFixture({info:ble.info,advertisement:ble.advertisement,name:ble.localName});
+ if(id.status==='conflict'||id.status==='reported-unmapped'||id.source==='sidus-hint')return false;
+ if(ble.advertisement?.sidusHint||id.brand&&id.brand!==declared.brand)return false;
+ const nameBrand=brandHint(ble.localName);
+ return (!nameBrand||nameBrand===declared.brand)&&(!id.model||id.model===declared.model);
+}
 function safeVersion(value){
  const v=String(value||'').trim();
  return /^[vV]?\d{1,4}(?:[._-]\d{1,6}){1,4}(?:[- ](?:beta|alpha|rc)\d{0,3})?$/i.test(v)?v:null;
@@ -231,7 +242,12 @@ export function parseFirmwareLine(line) {
   return null;
 }
 export function sanitizeText(text,max=500){
- return String(text??'').replace(/\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/gi,'[address redacted]').replace(/\b[0-9a-f]{32,}\b/gi,'[hex redacted]').replace(/[\r\n\t]+/g,' ').slice(0,max);
+ return String(text??'').replace(/[\x00-\x1f\x7f]/g,' ')
+  .replace(/(?<![0-9a-f])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![0-9a-f])/gi,'[address redacted]')
+  .replace(/[0-9a-f]{32,}/gi,'[hex redacted]')
+  .replace(/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi,'[email redacted]')
+  .replace(/(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)/g,'[IP redacted]')
+  .replace(/(?<!\d)1[3-9]\d{9}(?!\d)/g,'[phone redacted]').slice(0,max);
 }
 export function makeReport({ble, firmware, brand='',series='',fixtureModel='',model='',notes='',firmwareLabel='',environment={},date=new Date()}) {
   // Allow-list all fields: never include device IDs, names, raw logs, keys, node addresses,

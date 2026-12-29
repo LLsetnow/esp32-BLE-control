@@ -111,16 +111,11 @@ esp_err_t ch422g_reset_touch_int_low(void) {
     ch422g_write_raw_io(s_io_state | CH422G_BIT_TP_RST);
     vTaskDelay(pdMS_TO_TICKS(120));
 
-    gpio_config_t io_in = {
-        .pin_bit_mask = (1ULL << PIN_TOUCH_INT),
-        .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    gpio_config(&io_in);
+    // gpio_config already reserved this pin for the reset sequence. Only
+    // release the output driver here, keeping the pull and interrupt settings.
+    esp_err_t err = gpio_set_direction(PIN_TOUCH_INT, GPIO_MODE_INPUT);
     vTaskDelay(pdMS_TO_TICKS(50));
-    return ESP_OK;
+    return err;
 }
 
 i2c_master_bus_handle_t ch422g_get_i2c_bus(void) {

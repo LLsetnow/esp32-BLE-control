@@ -84,3 +84,28 @@ test('firmware test capability/results parser distinguishes send and restoration
  const x=cleanControlTest({...r,raw:'secret',visual:'no'});assert.equal(x.visual,'no');assert.equal(x.restore_verified,false);assert.equal(x.raw,undefined);
  assert.equal(parseFirmwareLine('TEST_SLOT 50 eligible=1 level=50 model=Ace 25c transport=sidus'),null);
 });
+
+import {allowsUartProbe} from '../diagnostics.js';
+test('UART probing requires opt-in without contradictory identity evidence',()=>{
+ const declaredAtConnect={brand:'Nanlite 南光',model:'PavoTube II 6C'};
+ assert.equal(allowsUartProbe({localName:declaredAtConnect.model}),false);
+ assert.equal(allowsUartProbe({declaredAtConnect}),true);
+ assert.equal(allowsUartProbe({declaredAtConnect,localName:'Nanlite PavoTube II 6C'}),true);
+ for(const other of [
+  {localName:'Godox ML100Bi'},
+  {localName:'SLCK Light'},
+  {advertisement:{sidusHint:true}},
+  {info:{model:{status:'ok',value:'Unlisted device'}}},
+  {info:{model:{status:'ok',value:'PavoTube II 30C'}}},
+  {info:{manufacturer:{status:'ok',value:'amaran'}}},
+  {localName:'PavoTube II 6C',advertisement:{productCodes:['400U5']}}
+ ])assert.equal(allowsUartProbe({declaredAtConnect,...other}),false);
+});
+
+test('download redacts contact details and addresses adjacent to Chinese text',()=>{
+ const notes='邮箱user@example.com电话13800000000地址192.168.1.1蓝牙AA:BB:CC:DD:EE:FF密钥'+'a'.repeat(32);
+ const r=makeReport({notes,model:'user@example.com',firmwareLabel:'13800000000'});
+ assert.equal(r.notes,'邮箱[email redacted]电话[phone redacted]地址[IP redacted]蓝牙[address redacted]密钥[hex redacted]');
+ assert.equal(r.model_detail,'[email redacted]');
+ assert.equal(r.firmware_label,'[phone redacted]');
+});

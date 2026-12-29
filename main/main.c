@@ -37,7 +37,7 @@ void app_main(void) {
     i2c_master_bus_handle_t i2c_bus = NULL;
     ESP_ERROR_CHECK(ch422g_init(&i2c_bus));
     ch422g_reset_lcd();
-    ch422g_reset_touch_int_low();
+    ESP_ERROR_CHECK(ch422g_reset_touch_int_low());
 
     // 4. Probe GT911 capacitive touch controller
     gt911_init(i2c_bus);

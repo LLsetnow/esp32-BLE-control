@@ -1,0 +1,24 @@
+name: Host checks
+on:
+  pull_request:
+    branches: [staging, main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Firmware host tests, serial tools and diagnostics
+        run: tests/check.sh
+      - name: Address and undefined behavior sanitizers
+        env:
+          CC: clang
+          CFLAGS: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
+        run: tests/run_host.sh

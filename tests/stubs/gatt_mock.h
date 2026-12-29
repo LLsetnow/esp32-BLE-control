@@ -41,14 +41,23 @@ static uint8_t fragments[8][20], sizes[8], response[8];
 #define xTaskCreatePinnedToCore(fn, ...) ((void)(fn), pdPASS)
 #define vTaskDelay(t) ((void)0)
 #define esp_ble_gattc_open(...) (++opens, ESP_OK)
-#define esp_ble_gattc_close(...) (++closes, ESP_OK)
-#define esp_ble_gattc_cancel_open(...) (++cancelled, ESP_OK)
+static esp_err_t esp_ble_gattc_close(esp_gatt_if_t iface, uint16_t conn) {
+    (void)iface;
+    (void)conn;
+    ++closes;
+    return ESP_OK;
+}
+static esp_err_t esp_ble_gattc_cancel_open(const esp_ble_gattc_cancel_open_params_t *params) {
+    assert(params != NULL);
+    ++cancelled;
+    return ESP_OK;
+}
 #define esp_ble_gattc_register_callback(fn) ((void)(fn), ESP_OK)
 #define esp_ble_gattc_app_register(...) ESP_OK
 #define esp_ble_gattc_unregister_for_notify(...) ((void)0)
 #define esp_ble_gattc_register_for_notify(...) ESP_OK
 #define esp_ble_gattc_search_service(i, c, svc) ((void)(svc), ESP_OK)
-#define esp_ble_gattc_get_descr_by_char_handle(i,c,t,u,d,n) ((void)(u), (d)->handle = 15, ESP_OK)
+#define esp_ble_gattc_get_descr_by_char_handle(i,c,t,u,d,n) ((void)(u), (d)->handle = 15, ESP_GATT_OK)
 #define esp_ble_gattc_write_char_descr(i,c,h,n,data,...) ((void)(data), ++descriptor_writes, ESP_OK)
 #define esp_ble_gattc_get_char_by_uuid(i,c,a,b,uuid,out,n) mock_find(uuid, out)
 #define esp_ble_gattc_write_char(i,c,h,n,data,r,auth) mock_write(n,data,r)

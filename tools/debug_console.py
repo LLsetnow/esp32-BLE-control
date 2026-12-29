@@ -45,22 +45,29 @@ def write_all(fd: int, data: bytes) -> None:
         if not w:
             raise TimeoutError("Serial write timeout")
         n = os.write(fd, view)
+        if n == 0:
+            raise ConnectionError("Serial port closed while writing")
         view = view[n:]
+
+
+def read_chunk(fd: int, size: int) -> bytes:
+    chunk = os.read(fd, size)
+    if not chunk:
+        raise ConnectionError("Serial port disconnected")
+    return chunk
 
 
 def read_exact(fd: int, total: int, timeout: float = 12.0) -> bytes:
     out = bytearray()
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     while len(out) < total:
-        rem = deadline - time.time()
+        rem = deadline - time.monotonic()
         if rem <= 0:
             raise TimeoutError(f"Read timeout: got {len(out)}/{total} bytes")
         r, _, _ = select.select([fd], [], [], min(0.25, rem))
         if r:
             try:
-                chunk = os.read(fd, min(16384, total - len(out)))
-                if chunk:
-                    out.extend(chunk)
+                out.extend(read_chunk(fd, min(16384, total - len(out))))
             except BlockingIOError:
                 pass
     return bytes(out)
@@ -68,22 +75,20 @@ def read_exact(fd: int, total: int, timeout: float = 12.0) -> bytes:
 
 def read_until_magic(fd: int, timeout: float = 5.0) -> bytes:
     buf = bytearray()
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     while True:
-        rem = deadline - time.time()
+        rem = deadline - time.monotonic()
         if rem <= 0:
             raise TimeoutError(f"Timeout waiting for {MAGIC!r}; tail={bytes(buf[-160:])!r}")
         r, _, _ = select.select([fd], [], [], min(0.2, rem))
         if r:
             try:
-                chunk = os.read(fd, 4096)
-                if chunk:
-                    buf.extend(chunk)
-                    idx = buf.find(MAGIC)
-                    if idx >= 0:
-                        return bytes(buf[idx:])
-                    if len(buf) > 8192:
-                        del buf[:-32]
+                buf.extend(read_chunk(fd, 4096))
+                idx = buf.find(MAGIC)
+                if idx >= 0:
+                    return bytes(buf[idx:])
+                if len(buf) > 8192:
+                    del buf[:-32]
             except BlockingIOError:
                 pass
 
@@ -92,14 +97,12 @@ def send_cmd(fd: int, cmd: str, wait_s: float = 0.25) -> str:
     termios.tcflush(fd, termios.TCIFLUSH)
     write_all(fd, (cmd.strip() + "\n").encode("utf-8"))
     out = bytearray()
-    deadline = time.time() + wait_s
-    while time.time() < deadline:
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
         r, _, _ = select.select([fd], [], [], 0.05)
         if r:
             try:
-                chunk = os.read(fd, 4096)
-                if chunk:
-                    out.extend(chunk)
+                out.extend(read_chunk(fd, 4096))
             except BlockingIOError:
                 pass
     text = out.decode("utf-8", errors="replace").strip()
@@ -139,7 +142,7 @@ def rgb565_to_rgb888(payload: bytes, w: int, h: int) -> bytes:
 
 def capture_png(fd: int, out_path: str) -> None:
     termios.tcflush(fd, termios.TCIFLUSH)
-    t0 = time.time()
+    t0 = time.monotonic()
     write_all(fd, b"SNAP\n")
     first = read_until_magic(fd, timeout=5.0)
     if len(first) < HDR_SIZE:
@@ -147,7 +150,8 @@ def capture_png(fd: int, out_path: str) -> None:
     hdr_bytes = first[:HDR_SIZE]
     extra = first[HDR_SIZE:]
     magic, w, h, tab, sel, bo, master, payload_len, expected_crc = struct.unpack(HDR_FMT, hdr_bytes)
-    assert magic == MAGIC
+    if magic != MAGIC or (w, h) != (800, 480) or payload_len != w * h * 2:
+        raise ValueError(f"Invalid LIGHTFB1 header: {w}x{h}, {payload_len} bytes")
 
     if len(extra) < payload_len:
         payload = extra + read_exact(fd, payload_len - len(extra), timeout=15.0)
@@ -155,7 +159,7 @@ def capture_png(fd: int, out_path: str) -> None:
         payload = extra[:payload_len]
 
     actual_crc = zlib.crc32(payload) & 0xFFFFFFFF
-    dt = time.time() - t0
+    dt = time.monotonic() - t0
     if actual_crc != expected_crc:
         raise ValueError(f"CRC mismatch: got=0x{actual_crc:08X} expected=0x{expected_crc:08X}")
 
@@ -219,15 +223,14 @@ def main() -> None:
             capture_png(fd, args.output)
 
         if args.monitor > 0:
-            deadline = time.time() + args.monitor
-            while time.time() < deadline:
+            deadline = time.monotonic() + args.monitor
+            while time.monotonic() < deadline:
                 r, _, _ = select.select([fd], [], [], 0.2)
                 if r:
                     try:
-                        chunk = os.read(fd, 4096)
-                        if chunk:
-                            sys.stdout.write(chunk.decode("utf-8", errors="replace"))
-                            sys.stdout.flush()
+                        chunk = read_chunk(fd, 4096)
+                        sys.stdout.write(chunk.decode("utf-8", errors="replace"))
+                        sys.stdout.flush()
                     except BlockingIOError:
                         pass
     finally:

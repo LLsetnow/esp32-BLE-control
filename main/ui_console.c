@@ -509,7 +509,7 @@ static void scroll_cache_attach(lv_obj_t *scroller, lv_obj_t *live_box, lv_obj_t
 }
 
 static void configure_scroll_container(lv_obj_t *obj, lv_dir_t dir, lv_event_cb_t scroll_cb) {
-    lv_obj_add_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(obj, true);
     lv_obj_set_scroll_dir(obj, dir);
     lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_AUTO);
     lv_obj_set_style_bg_color(obj, COL_TEXT_DIM, LV_PART_SCROLLBAR);
@@ -633,7 +633,7 @@ static void tween(lv_obj_t *obj, lv_anim_exec_xcb_t apply, int32_t from, int32_t
 
 static void toast_hide_cb(lv_timer_t *t) {
     (void)t;
-    if (s_toast_box) lv_obj_add_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
+    if (s_toast_box) lv_obj_set_hidden(s_toast_box, true);
     if (s_toast_timer) {
         lv_timer_delete(s_toast_timer);
         s_toast_timer = NULL;
@@ -643,7 +643,7 @@ static void toast_hide_cb(lv_timer_t *t) {
 void ui_console_show_toast(const char *msg) {
     if (!s_toast_box || !s_toast_lbl || !msg) return;
     lv_label_set_text(s_toast_lbl, msg);
-    lv_obj_clear_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_toast_box, false);
     lv_obj_move_foreground(s_toast_box);
     tween(s_toast_box, move_y, 0, -14, 150);
     if (s_toast_timer) {
@@ -661,7 +661,7 @@ static void flash_burst_cb(lv_timer_t *t) {
         s_flash_burst_step++;
     }
     if (s_flash_burst_step >= 6) {
-        lv_obj_add_flag(s_flash_overlay, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_flash_overlay, true);
         lv_timer_delete(s_flash_burst_timer);
         s_flash_burst_timer = NULL;
     }
@@ -671,7 +671,7 @@ static void trigger_flash_burst(void) {
     if (!s_flash_overlay) return;
     s_flash_burst_step = 0;
     lv_obj_set_style_bg_opa(s_flash_overlay, 235, 0);
-    lv_obj_clear_flag(s_flash_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_flash_overlay, false);
     lv_obj_move_foreground(s_flash_overlay);
     if (s_flash_burst_timer) lv_timer_delete(s_flash_burst_timer);
     s_flash_burst_timer = lv_timer_create(flash_burst_cb, 45, NULL);
@@ -697,11 +697,11 @@ static void update_screen_dimmer(void) {
     if (b < 10) b = 10;
     if (b > 100) b = 100;
     if (b == 100) {
-        lv_obj_add_flag(s_dim_overlay, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_dim_overlay, true);
     } else {
         uint8_t opa = (uint8_t)(((100 - b) * 165) / 90);
         lv_obj_set_style_bg_opa(s_dim_overlay, opa, 0);
-        lv_obj_clear_flag(s_dim_overlay, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_dim_overlay, false);
         lv_obj_move_foreground(s_dim_overlay);
     }
 }
@@ -774,9 +774,9 @@ static void update_header_ui(void) {
         char buf[16];
         snprintf(buf, sizeof(buf), "M:%u%%", g_console.master_dimmer);
         lv_label_set_text(s_master_badge_lbl, buf);
-        lv_obj_clear_flag(s_master_badge, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_master_badge, false);
     } else {
-        lv_obj_add_flag(s_master_badge, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_master_badge, true);
     }
 
     if (s_ble_dot && s_ble_lbl) {
@@ -801,7 +801,7 @@ static void update_header_ui(void) {
     if (g_console.blackout) {
         lv_obj_set_style_bg_color(s_blackout_btn, COL_RED, 0);
         lv_obj_set_style_text_color(s_blackout_lbl, COL_TEXT_MAIN, 0);
-        lv_obj_clear_flag(s_blackout_frame, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_blackout_frame, false);
         lv_obj_move_foreground(s_blackout_frame);
         if (!s_blackout_pulse_timer) {
             s_blackout_pulse_timer = lv_timer_create(blackout_pulse_cb, 550, NULL);
@@ -809,7 +809,7 @@ static void update_header_ui(void) {
     } else {
         lv_obj_set_style_bg_color(s_blackout_btn, COL_RED_DARK, 0);
         lv_obj_set_style_text_color(s_blackout_lbl, COL_RED_TEXT, 0);
-        lv_obj_add_flag(s_blackout_frame, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_blackout_frame, true);
         if (s_blackout_pulse_timer) {
             lv_timer_delete(s_blackout_pulse_timer);
             s_blackout_pulse_timer = NULL;
@@ -919,7 +919,7 @@ static void create_step_button(lv_obj_t *row, lv_obj_t *track, int direction, in
     for (int i = 0; i < (direction < 0 ? 1 : 2); ++i) {
         lv_obj_t *stroke = lv_obj_create(btn);
         style_clean_box(stroke);
-        lv_obj_remove_flag(stroke, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(stroke, false);
         lv_obj_set_size(stroke, i ? 3 : 17, i ? 17 : 3);
         lv_obj_set_style_radius(stroke, 2, 0);
         lv_obj_set_style_bg_color(stroke, disabled ? COL_TEXT_DIM : COL_AMBER, 0);
@@ -954,7 +954,7 @@ static lv_obj_t *create_slider_track(lv_obj_t *parent, int width, int height,
     lv_obj_set_style_radius(track, 10, 0);
     lv_obj_set_style_border_width(track, 1, 0);
     lv_obj_set_style_border_color(track, COL_BORDER, 0);
-    lv_obj_add_flag(track, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(track, true);
     bind_slider(track, cb, NULL);
     create_step_button(row, track, -1, height);
     lv_obj_move_to_index(track, 1);
@@ -1021,7 +1021,7 @@ static void on_mode_click(lv_event_t *e) {
     const char *ms = (mode == LIGHT_MODE_CCT) ? "切换模式 -> CCT" :
                      (mode == LIGHT_MODE_HSI ? "切换模式 -> HSI" :
                      (mode == LIGHT_MODE_WHEEL ? "切换模式 -> 色轮" : "切换模式 -> FX"));
-    ble_mock_emit_fixture(f, ms, -1);
+    ble_mock_emit_fixture(f, ms, BLE_UPDATE_IMMEDIATE);
     sync_card_preview(f);
     render_control_panel();
 }
@@ -1043,7 +1043,7 @@ static void on_slider_int_touch(lv_event_t *e) {
     sync_card_preview(f);
     char act[24];
     snprintf(act, sizeof(act), "亮度 %u%%", val);
-    ble_mock_emit_fixture(f, act, f->id);
+    ble_mock_emit_fixture(f, act, BLE_UPDATE_COALESCED);
 }
 
 static void position_wheel_cursor(uint16_t hue, uint8_t sat) {
@@ -1108,7 +1108,7 @@ static void on_wheel_touch(lv_event_t *e) {
     sync_card_preview(f);
     char act[32];
     snprintf(act, sizeof(act), "色轮 H%u° S%u%%", f->hue, f->sat);
-    ble_mock_emit_fixture(f, act, 2 * FIXTURE_COUNT + 1);
+    ble_mock_emit_fixture(f, act, BLE_UPDATE_COALESCED);
 }
 
 static void on_slider_cct_touch(lv_event_t *e) {
@@ -1130,7 +1130,7 @@ static void on_slider_cct_touch(lv_event_t *e) {
     sync_card_preview(f);
     char act[24];
     snprintf(act, sizeof(act), "色温 %uK", f->cct);
-    ble_mock_emit_fixture(f, act, FIXTURE_COUNT + f->id);
+    ble_mock_emit_fixture(f, act, BLE_UPDATE_COALESCED);
 }
 
 static int fixture_ui_gm_limit(const fixture_t *f) {
@@ -1170,7 +1170,7 @@ static void on_slider_gm_touch(lv_event_t *e) {
     if (s_val_gm) lv_label_set_text(s_val_gm, txt);
     char act[32];
     snprintf(act, sizeof(act), "G/M %s", txt);
-    ble_mock_emit_fixture(f, act, 2 * FIXTURE_COUNT + 0);
+    ble_mock_emit_fixture(f, act, BLE_UPDATE_COALESCED);
 }
 
 static void on_slider_hue_touch(lv_event_t *e) {
@@ -1191,7 +1191,7 @@ static void on_slider_hue_touch(lv_event_t *e) {
     sync_card_preview(f);
     char act[24];
     snprintf(act, sizeof(act), "色相 %u°", val);
-    ble_mock_emit_fixture(f, act, 2 * FIXTURE_COUNT + 1);
+    ble_mock_emit_fixture(f, act, BLE_UPDATE_COALESCED);
 }
 
 static void on_slider_sat_touch(lv_event_t *e) {
@@ -1209,7 +1209,7 @@ static void on_slider_sat_touch(lv_event_t *e) {
     sync_card_preview(f);
     char act[24];
     snprintf(act, sizeof(act), "饱和度 %u%%", val);
-    ble_mock_emit_fixture(f, act, 2 * FIXTURE_COUNT + 2);
+    ble_mock_emit_fixture(f, act, BLE_UPDATE_COALESCED);
 }
 
 static void on_gel_click(lv_event_t *e) {
@@ -1220,7 +1220,7 @@ static void on_gel_click(lv_event_t *e) {
     f->sat = k_gel_swatches[idx].sat;
     char act[32];
     snprintf(act, sizeof(act), "快捷色纸 %s", k_gel_swatches[idx].name);
-    ble_mock_emit_fixture(f, act, -1);
+    ble_mock_emit_fixture(f, act, BLE_UPDATE_IMMEDIATE);
     render_control_page();
 }
 
@@ -1231,7 +1231,7 @@ static void on_fx_click(lv_event_t *e) {
     f->fx = idx;
     char act[32];
     snprintf(act, sizeof(act), "切换特效 -> %s", k_fx_list[idx].name);
-    ble_mock_emit_fixture(f, act, -1);
+    ble_mock_emit_fixture(f, act, BLE_UPDATE_IMMEDIATE);
     render_control_page();
 }
 
@@ -1249,7 +1249,7 @@ static void on_slider_fxspd_touch(lv_event_t *e) {
     }
     char act[24];
     snprintf(act, sizeof(act), "特效速度 Lv.%u", val);
-    ble_mock_emit_fixture(f, act, 2 * FIXTURE_COUNT + 3);
+    ble_mock_emit_fixture(f, act, BLE_UPDATE_COALESCED);
 }
 
 // --- AD200 Flash Events ---
@@ -1259,7 +1259,7 @@ static void on_flash_mode_click(lv_event_t *e) {
     f->flash_mode = fm;
     const char *s = (fm == FLASH_MODE_M) ? "闪光模式 -> M" :
                     (fm == FLASH_MODE_TTL ? "闪光模式 -> TTL" : "闪光模式 -> Multi");
-    ble_mock_emit_fixture(f, s, -1);
+    ble_mock_emit_fixture(f, s, BLE_UPDATE_IMMEDIATE);
     render_control_page();
 }
 
@@ -1269,7 +1269,7 @@ static void on_flash_group_click(lv_event_t *e) {
     f->group_idx = g & 3;
     char act[24];
     snprintf(act, sizeof(act), "切换分组 -> %c", (char)('A' + f->group_idx));
-    ble_mock_emit_fixture(f, act, -1);
+    ble_mock_emit_fixture(f, act, BLE_UPDATE_IMMEDIATE);
     render_control_page();
 }
 
@@ -1316,7 +1316,7 @@ static void on_flash_step(lv_event_t *e) {
         f->multi_hz = (uint8_t)next;
         snprintf(act, sizeof(act), "频闪频率 -> %u Hz", f->multi_hz);
     }
-    ble_mock_emit_fixture(f, act, -1);
+    ble_mock_emit_fixture(f, act, BLE_UPDATE_IMMEDIATE);
     sync_flash_readout(f);
     sync_card_preview(f);
 }
@@ -1325,7 +1325,7 @@ static void on_model_pwr_click(lv_event_t *e) {
     (void)e;
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
     f->model_on = !f->model_on;
-    ble_mock_emit_fixture(f, f->model_on ? "开启造型灯" : "关闭造型灯", -1);
+    ble_mock_emit_fixture(f, f->model_on ? "开启造型灯" : "关闭造型灯", BLE_UPDATE_IMMEDIATE);
     render_control_page();
 }
 
@@ -1346,7 +1346,7 @@ static void on_slider_model_int_touch(lv_event_t *e) {
     }
     char act[28];
     snprintf(act, sizeof(act), "造型灯亮度 %u%%", val);
-    ble_mock_emit_fixture(f, act, 2 * FIXTURE_COUNT + 4);
+    ble_mock_emit_fixture(f, act, BLE_UPDATE_COALESCED);
 }
 
 static void on_flash_test_click(lv_event_t *e) {
@@ -1402,7 +1402,7 @@ static lv_obj_t *create_fill_bar(lv_obj_t *track, int32_t width_px, int32_t heig
     lv_obj_set_style_border_width(fill, 3, 0);
     lv_obj_set_style_border_side(fill, LV_BORDER_SIDE_RIGHT, 0);
     lv_obj_set_style_border_color(fill, edge_col, 0);
-    lv_obj_clear_flag(fill, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(fill, false);
     return fill;
 }
 
@@ -1416,7 +1416,7 @@ static lv_obj_t *create_thumb_line(lv_obj_t *track, int32_t track_h, float ratio
     lv_obj_set_style_radius(thumb, 2, 0);
     lv_obj_set_style_border_width(thumb, 1, 0);
     lv_obj_set_style_border_color(thumb, lv_color_hex(0x111827), 0);
-    lv_obj_clear_flag(thumb, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(thumb, false);
     position_thumb_x(NULL, thumb, GRAD_W, ratio);
     return thumb;
 }
@@ -1458,7 +1458,7 @@ static void render_empty_no_lights_page(void) {
     lv_obj_set_style_radius(btn, 10, 0);
     lv_obj_set_style_bg_color(btn, COL_AMBER, 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(btn, true);
     lv_obj_add_event_cb(btn, on_empty_scan_btn_click, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *bl = lv_label_create(btn);
@@ -1655,7 +1655,7 @@ static void render_control_page(void) {
         lv_obj_set_style_border_color(card, COL_AMBER, LV_STATE_CHECKED);
         lv_obj_set_checked(card, is_sel);
         lv_obj_set_style_transition(card, &s_feedback, 0);
-        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(card, true);
         lv_obj_add_event_cb(card, on_card_click, LV_EVENT_CLICKED, (void *)(uintptr_t)f->id);
 
         // Left status color bar (sleek rounded indicator pill inside card border)
@@ -1666,7 +1666,7 @@ static void render_control_page(void) {
         lv_obj_set_style_radius(bar, 3, 0);
         lv_obj_set_style_bg_color(bar, online ? lv_color_hex(fixture_get_color24(f, false)) : COL_BORDER, 0);
         lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-        lv_obj_clear_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(bar, false);
         s_card_bars[i] = bar;
 
         lv_obj_t *lbl_name = create_fixture_name_label(card, f, 151, &ui_font_14);
@@ -1701,7 +1701,7 @@ static void render_control_page(void) {
         lv_obj_set_style_radius(pwr, 8, 0);
         lv_obj_set_style_border_width(pwr, 1, 0);
         lv_obj_set_style_border_color(pwr, pwr_on ? COL_GREEN : COL_BORDER, 0);
-        lv_obj_add_flag(pwr, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(pwr, true);
         lv_obj_add_event_cb(pwr, on_fixture_pwr_click, LV_EVENT_CLICKED, (void *)(uintptr_t)f->id);
 
         lv_obj_t *pwr_ico = lv_label_create(pwr);
@@ -1720,7 +1720,7 @@ static void render_control_page(void) {
         lv_obj_set_style_radius(add_card, 10, 0);
         lv_obj_set_style_border_width(add_card, 1, 0);
         lv_obj_set_style_border_color(add_card, lv_color_hex(0x2D3546), 0);
-        lv_obj_add_flag(add_card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(add_card, true);
         lv_obj_add_event_cb(add_card, on_empty_scan_btn_click, LV_EVENT_CLICKED, NULL);
 
         lv_obj_t *al = lv_label_create(add_card);
@@ -1815,7 +1815,7 @@ static void populate_control_panel(lv_obj_t *panel) {
             lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
             lv_obj_set_style_border_width(btn, 1, 0);
             lv_obj_set_style_border_color(btn, act ? COL_AMBER : COL_BORDER, 0);
-            lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(btn, true);
             lv_obj_add_event_cb(btn, on_flash_mode_click, LV_EVENT_CLICKED, (void *)(uintptr_t)m);
 
             lv_obj_t *l = lv_label_create(btn);
@@ -1841,7 +1841,7 @@ static void populate_control_panel(lv_obj_t *panel) {
             lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
             lv_obj_set_style_border_width(btn, 1, 0);
             lv_obj_set_style_border_color(btn, act ? COL_AMBER : COL_BORDER, 0);
-            lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(btn, true);
             lv_obj_add_event_cb(btn, on_flash_group_click, LV_EVENT_CLICKED, (void *)(uintptr_t)g);
 
             char gs[2] = {(char)('A' + g), 0};
@@ -1874,7 +1874,7 @@ static void populate_control_panel(lv_obj_t *panel) {
         lv_obj_set_style_bg_opa(b_minus, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(b_minus, 1, 0);
         lv_obj_set_style_border_color(b_minus, lv_color_hex(0x374151), 0);
-        lv_obj_add_flag(b_minus, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(b_minus, true);
         bind_step_button(b_minus, on_flash_step, -1);
 
         lv_obj_t *lm = lv_label_create(b_minus);
@@ -1915,7 +1915,7 @@ static void populate_control_panel(lv_obj_t *panel) {
         lv_obj_set_style_bg_opa(b_plus, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(b_plus, 1, 0);
         lv_obj_set_style_border_color(b_plus, lv_color_hex(0x374151), 0);
-        lv_obj_add_flag(b_plus, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(b_plus, true);
         bind_step_button(b_plus, on_flash_step, +1);
 
         lv_obj_t *lp = lv_label_create(b_plus);
@@ -1962,7 +1962,7 @@ static void populate_control_panel(lv_obj_t *panel) {
         lv_obj_set_style_bg_opa(mpwr, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(mpwr, 1, 0);
         lv_obj_set_style_border_color(mpwr, sel->model_on ? COL_GREEN : COL_BORDER, 0);
-        lv_obj_add_flag(mpwr, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(mpwr, true);
         lv_obj_add_event_cb(mpwr, on_model_pwr_click, LV_EVENT_CLICKED, NULL);
 
         lv_obj_t *mpwr_l = lv_label_create(mpwr);
@@ -1994,7 +1994,7 @@ static void populate_control_panel(lv_obj_t *panel) {
         lv_obj_set_flex_flow(btest, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(btest, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_row(btest, 6, 0);
-        lv_obj_add_flag(btest, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(btest, true);
         lv_obj_add_event_cb(btest, on_flash_test_click, LV_EVENT_CLICKED, NULL);
 
         lv_obj_t *bt1 = lv_label_create(btest);
@@ -2038,7 +2038,7 @@ static void populate_control_panel(lv_obj_t *panel) {
         lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(btn, 1, 0);
         lv_obj_set_style_border_color(btn, act ? COL_AMBER : COL_BORDER, 0);
-        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(btn, true);
         lv_obj_add_event_cb(btn, on_mode_click, LV_EVENT_CLICKED, (void *)(uintptr_t)m);
 
         lv_obj_t *l = lv_label_create(btn);
@@ -2075,7 +2075,7 @@ static void populate_control_panel(lv_obj_t *panel) {
     lv_obj_set_style_bg_opa(bpwr, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(bpwr, 1, 0);
     lv_obj_set_style_border_color(bpwr, pwr_on ? COL_GREEN : COL_BORDER, 0);
-    lv_obj_add_flag(bpwr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(bpwr, true);
     lv_obj_add_event_cb(bpwr, on_fixture_pwr_click, LV_EVENT_CLICKED, (void *)(uintptr_t)sel->id);
 
     lv_obj_t *bpwr_l = lv_label_create(bpwr);
@@ -2114,7 +2114,7 @@ static void populate_control_panel(lv_obj_t *panel) {
                 lv_obj_t *img = lv_image_create(tr_cct);
                 lv_image_set_src(img, &s_img_cct);
                 lv_obj_set_pos(img, 0, 0);
-                lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_set_clickable(img, false);
             }
             float cct_r = (float)(sel->cct - profile->min_k) / (profile->max_k - profile->min_k);
             s_thumb_cct = create_thumb_line(tr_cct, 52, cct_r);
@@ -2131,7 +2131,7 @@ static void populate_control_panel(lv_obj_t *panel) {
                 lv_obj_t *img = lv_image_create(tr_gm);
                 lv_image_set_src(img, &s_img_gm);
                 lv_obj_set_pos(img, 0, 0);
-                lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_set_clickable(img, false);
             }
             int limit = fixture_ui_gm_limit(sel);
             s_thumb_gm = create_thumb_line(tr_gm, 44, limit ? (float)(sel->gm + limit) / (2 * limit) : 0.5f);
@@ -2147,7 +2147,7 @@ static void populate_control_panel(lv_obj_t *panel) {
             lv_obj_t *img = lv_image_create(tr_hue);
             lv_image_set_src(img, &s_img_hue);
             lv_obj_set_pos(img, 0, 0);
-            lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(img, false);
         }
         s_thumb_hue = create_thumb_line(tr_hue, 52, (float)sel->hue / 360.0f);
 
@@ -2178,7 +2178,7 @@ static void populate_control_panel(lv_obj_t *panel) {
             lv_obj_set_style_bg_opa(gb, LV_OPA_COVER, 0);
             lv_obj_set_style_border_width(gb, 1, 0);
             lv_obj_set_style_border_color(gb, lv_color_hex(0x4B5563), 0);
-            lv_obj_add_flag(gb, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(gb, true);
             lv_obj_add_event_cb(gb, on_gel_click, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
 
             lv_obj_t *gl = lv_label_create(gb);
@@ -2199,7 +2199,7 @@ static void populate_control_panel(lv_obj_t *panel) {
         lv_obj_t *wbox = lv_obj_create(wlayout);
         style_clean_box(wbox);
         lv_obj_set_size(wbox, WHEEL_SIZE, WHEEL_SIZE);
-        lv_obj_add_flag(wbox, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(wbox, true);
         lv_obj_add_event_cb(wbox, on_wheel_touch, LV_EVENT_PRESSED, NULL);
         lv_obj_add_event_cb(wbox, on_wheel_touch, LV_EVENT_PRESSING, NULL);
 
@@ -2207,7 +2207,7 @@ static void populate_control_panel(lv_obj_t *panel) {
             lv_obj_t *wimg = lv_image_create(wbox);
             lv_image_set_src(wimg, &s_img_wheel);
             lv_obj_set_pos(wimg, 0, 0);
-            lv_obj_clear_flag(wimg, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(wimg, false);
         }
 
         // Draggable reticle ring
@@ -2220,7 +2220,7 @@ static void populate_control_panel(lv_obj_t *panel) {
         lv_obj_set_style_border_color(s_wheel_cursor, COL_TEXT_MAIN, 0);
         lv_obj_set_style_outline_width(s_wheel_cursor, 2, 0);
         lv_obj_set_style_outline_color(s_wheel_cursor, COL_BG_SCREEN, 0);
-        lv_obj_clear_flag(s_wheel_cursor, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(s_wheel_cursor, false);
         position_wheel_cursor(sel->hue, sel->sat);
 
         // Right Column (212 x 330): Live Swatch + H/S Readouts + INT Slider + 3x2 Quick Gels
@@ -2325,7 +2325,7 @@ static void populate_control_panel(lv_obj_t *panel) {
             lv_obj_set_style_bg_opa(gb, LV_OPA_COVER, 0);
             lv_obj_set_style_border_width(gb, 1, 0);
             lv_obj_set_style_border_color(gb, lv_color_hex(0x4B5563), 0);
-            lv_obj_add_flag(gb, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(gb, true);
             lv_obj_add_event_cb(gb, on_gel_click, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
 
             lv_obj_t *gl = lv_label_create(gb);
@@ -2357,7 +2357,7 @@ static void populate_control_panel(lv_obj_t *panel) {
             lv_obj_set_flex_flow(fc, LV_FLEX_FLOW_COLUMN);
             lv_obj_set_flex_align(fc, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
             lv_obj_set_style_pad_row(fc, 6, 0);
-            lv_obj_add_flag(fc, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(fc, true);
             lv_obj_add_event_cb(fc, on_fx_click, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
 
             lv_obj_t *fi = lv_label_create(fc);
@@ -2443,7 +2443,7 @@ static void on_mixer_fader_touch(lv_event_t *e) {
             return;
         }
         if (code == LV_EVENT_PRESS_LOST) {
-            lv_obj_add_flag(track, LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+            lv_obj_set_scroll_chain_hor(track, true);
             if (s_fader_drag.track == track) {
                 s_fader_drag.aborted = true;
                 s_fader_drag.track = NULL;
@@ -2461,13 +2461,13 @@ static void on_mixer_fader_touch(lv_event_t *e) {
                 int32_t dy = abs(pt.y - s_fader_drag.start_pt.y);
                 if (dy >= 6 && dy >= dx) {
                     s_fader_drag.locked_vert = true;
-                    lv_obj_clear_flag(track, LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+                    lv_obj_set_scroll_chain_hor(track, false);
                 } else {
                     return;
                 }
             }
         } else if (code == LV_EVENT_RELEASED) {
-            lv_obj_add_flag(track, LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+            lv_obj_set_scroll_chain_hor(track, true);
             bool is_tap = (s_fader_drag.track == track && !s_fader_drag.aborted &&
                            !s_fader_drag.locked_vert &&
                            (!indev || lv_indev_get_scroll_obj(indev) == NULL) &&
@@ -2494,7 +2494,7 @@ static void on_mixer_fader_touch(lv_event_t *e) {
         if (s_mix_cap[fid]) position_cap_y(e, s_mix_cap[fid], FADER_H, snapped);
         char act[32];
         snprintf(act, sizeof(act), "推子台功率 %s%s", k_ad200_steps[val].main_str, k_ad200_steps[val].sub_str);
-        ble_mock_emit_fixture(f, act, fid);
+        ble_mock_emit_fixture(f, act, BLE_UPDATE_COALESCED);
     } else {
         uint8_t val = slider_value(e, f->intensity, 0, 100, 1, 1, true);
         if (val == f->intensity) return;
@@ -2516,7 +2516,7 @@ static void on_mixer_fader_touch(lv_event_t *e) {
         if (s_mix_cap[fid]) position_cap_y(e, s_mix_cap[fid], FADER_H, snapped);
         char act[36];
         snprintf(act, sizeof(act), "推子台亮度 %u%% (实出 %u%%)", val, eff);
-        ble_mock_emit_fixture(f, act, fid);
+        ble_mock_emit_fixture(f, act, BLE_UPDATE_COALESCED);
     }
     if (s_mixer_strips && s_scroll_cache.scroller == s_mixer_strips) {
         scroll_cache_invalidate();
@@ -2585,7 +2585,7 @@ static lv_obj_t *create_fader_cap(lv_obj_t *track, lv_color_t bg, lv_color_t bor
     lv_obj_set_style_radius(cap, 4, 0);
     lv_obj_set_style_border_width(cap, 1, 0);
     lv_obj_set_style_border_color(cap, border, 0);
-    lv_obj_clear_flag(cap, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(cap, false);
 
     lv_obj_t *line = lv_obj_create(cap);
     style_clean_box(line);
@@ -2593,7 +2593,7 @@ static lv_obj_t *create_fader_cap(lv_obj_t *track, lv_color_t bg, lv_color_t bor
     lv_obj_set_style_bg_color(line, lv_color_hex(0x1F2937), 0);
     lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
     lv_obj_center(line);
-    lv_obj_clear_flag(line, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(line, false);
 
     position_cap_y(NULL, cap, FADER_H, ratio);
     return cap;
@@ -2741,7 +2741,7 @@ static void render_mixer_page(void) {
         lv_obj_set_style_bg_color(bf, !online ? COL_BG_ELEVATED :
                                   is_flash ? COL_AMBER_DIM : lv_color_hex(0x282C36), 0);
         lv_obj_set_style_bg_opa(bf, LV_OPA_COVER, 0);
-        lv_obj_clear_flag(bf, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(bf, false);
         s_mix_fill[i] = bf;
 
         if (online && !is_flash) {
@@ -2760,7 +2760,7 @@ static void render_mixer_page(void) {
             lv_obj_set_style_border_width(ef, 2, 0);
             lv_obj_set_style_border_side(ef, LV_BORDER_SIDE_TOP, 0);
             lv_obj_set_style_border_color(ef, dot_col, 0);
-            lv_obj_clear_flag(ef, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(ef, false);
             s_mix_eff[i] = ef;
         } else if (online) {
             lv_obj_set_style_border_width(bf, 2, 0);
@@ -2867,7 +2867,7 @@ static void render_mixer_page(void) {
     lv_obj_set_style_radius(mtr, 10, 0);
     lv_obj_set_style_border_width(mtr, 1, 0);
     lv_obj_set_style_border_color(mtr, lv_color_hex(0x9A5B0C), 0);
-    lv_obj_add_flag(mtr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(mtr, true);
     bind_slider(mtr, on_master_fader_touch, NULL);
 
     s_mix_master_fill = lv_obj_create(mtr);
@@ -2880,7 +2880,7 @@ static void render_mixer_page(void) {
     lv_obj_set_style_border_width(s_mix_master_fill, 2, 0);
     lv_obj_set_style_border_side(s_mix_master_fill, LV_BORDER_SIDE_TOP, 0);
     lv_obj_set_style_border_color(s_mix_master_fill, COL_AMBER, 0);
-    lv_obj_clear_flag(s_mix_master_fill, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(s_mix_master_fill, false);
 
     s_mix_master_cap = create_fader_cap(mtr, COL_AMBER, lv_color_hex(0xFFF7ED), (float)g_console.master_dimmer / 100.0f);
 
@@ -2894,7 +2894,7 @@ static void render_mixer_page(void) {
     lv_obj_set_style_bg_opa(s_mix_reset_btn, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(s_mix_reset_btn, 1, 0);
     lv_obj_set_style_border_color(s_mix_reset_btn, scaled ? lv_color_hex(0xFFB74D) : COL_BORDER, 0);
-    lv_obj_add_flag(s_mix_reset_btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(s_mix_reset_btn, true);
     lv_obj_add_event_cb(s_mix_reset_btn, on_master_reset_click, LV_EVENT_CLICKED, NULL);
 
     s_mix_reset_lbl = lv_label_create(s_mix_reset_btn);
@@ -2981,7 +2981,7 @@ static void render_scenes_page(void) {
         lv_obj_set_style_radius(card, 14, 0);
         lv_obj_set_style_border_width(card, 1, 0);
         lv_obj_set_style_border_color(card, is_act ? COL_AMBER : COL_BORDER, 0);
-        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(card, true);
         lv_obj_add_event_cb(card, on_scene_card_event, LV_EVENT_PRESSED, (void *)(uintptr_t)i);
         lv_obj_add_event_cb(card, on_scene_card_event, LV_EVENT_RELEASED, (void *)(uintptr_t)i);
         lv_obj_add_event_cb(card, on_scene_card_event, LV_EVENT_PRESS_LOST, (void *)(uintptr_t)i);
@@ -3001,7 +3001,7 @@ static void render_scenes_page(void) {
             lv_obj_set_style_bg_color(bdg, COL_AMBER, 0);
             lv_obj_set_style_bg_opa(bdg, LV_OPA_COVER, 0);
             lv_obj_set_style_radius(bdg, 5, 0);
-            lv_obj_clear_flag(bdg, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(bdg, false);
 
             lv_obj_t *bl = lv_label_create(bdg);
             lv_label_set_text(bl, "当前");
@@ -3025,7 +3025,7 @@ static void render_scenes_page(void) {
         lv_obj_set_size(fdiv, 221, 1);
         lv_obj_set_style_bg_color(fdiv, COL_BORDER, 0);
         lv_obj_set_style_bg_opa(fdiv, LV_OPA_COVER, 0);
-        lv_obj_clear_flag(fdiv, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(fdiv, false);
 
         // Fixture Color Dots (2x5 grid for up to 10 fixtures)
         for (int k = 0; k < FIXTURE_COUNT; k++) {
@@ -3039,7 +3039,7 @@ static void render_scenes_page(void) {
             lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
             lv_obj_set_style_border_width(dot, 1, 0);
             lv_obj_set_style_border_color(dot, COL_BG_SCREEN, 0);
-            lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(dot, false);
         }
 
         lv_obj_t *hint = lv_label_create(card);
@@ -3056,7 +3056,7 @@ static void render_scenes_page(void) {
         lv_obj_set_style_radius(pbar, 2, 0);
         lv_obj_set_style_bg_color(pbar, COL_AMBER, 0);
         lv_obj_set_style_bg_opa(pbar, LV_OPA_COVER, 0);
-        lv_obj_clear_flag(pbar, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(pbar, false);
         s_scene_press[i].progress_bar = pbar;
     }
 
@@ -3518,7 +3518,7 @@ static void open_scan_modal(void) {
     lv_obj_set_size(s_scan_modal, LCD_H_RES, LCD_V_RES);
     lv_obj_set_style_bg_color(s_scan_modal, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(s_scan_modal, 190, 0);
-    lv_obj_add_flag(s_scan_modal, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(s_scan_modal, true);
 
     // Centered modal card (680 x 404)
     lv_obj_t *card = lv_obj_create(s_scan_modal);
@@ -3548,7 +3548,7 @@ static void open_scan_modal(void) {
     lv_obj_set_style_bg_opa(bclose, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(bclose, 1, 0);
     lv_obj_set_style_border_color(bclose, COL_BORDER, 0);
-    lv_obj_add_flag(bclose, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(bclose, true);
     lv_obj_add_event_cb(bclose, on_scan_close_click, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *bcl = lv_label_create(bclose);
@@ -3577,7 +3577,7 @@ static void open_scan_modal(void) {
     lv_obj_set_style_pad_all(s_scan_list_box, 10, 0);
     lv_obj_set_flex_flow(s_scan_list_box, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(s_scan_list_box, 5, 0);
-    lv_obj_add_flag(s_scan_list_box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(s_scan_list_box, true);
     lv_obj_set_scroll_dir(s_scan_list_box, LV_DIR_VER);
 
     // Footer status + Rescan button
@@ -3596,7 +3596,7 @@ static void open_scan_modal(void) {
     lv_obj_set_style_bg_opa(brescan, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(brescan, 1, 0);
     lv_obj_set_style_border_color(brescan, lv_color_hex(0x374151), 0);
-    lv_obj_add_flag(brescan, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(brescan, true);
     lv_obj_add_event_cb(brescan, on_scan_rescan_click, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *brsl = lv_label_create(brescan);
@@ -3700,7 +3700,7 @@ static void render_settings_page(void) {
         lv_obj_set_style_bg_opa(sb, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(sb, 1, 0);
         lv_obj_set_style_border_color(sb, act ? COL_AMBER : COL_BORDER, 0);
-        lv_obj_add_flag(sb, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(sb, true);
         lv_obj_add_event_cb(sb, on_sleep_click, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
 
         lv_obj_t *sl = lv_label_create(sb);
@@ -3744,7 +3744,7 @@ static void render_settings_page(void) {
     lv_obj_set_style_bg_opa(breset, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(breset, 1, 0);
     lv_obj_set_style_border_color(breset, COL_RED, 0);
-    lv_obj_add_flag(breset, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(breset, true);
     lv_obj_add_event_cb(breset, on_factory_reset_click, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *brl = lv_label_create(breset);
@@ -3883,7 +3883,7 @@ static void render_settings_page(void) {
             lv_obj_set_style_bg_opa(brm, LV_OPA_COVER, 0);
             lv_obj_set_style_border_width(brm, 1, 0);
             lv_obj_set_style_border_color(brm, COL_RED, 0);
-            lv_obj_add_flag(brm, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_clickable(brm, true);
             lv_obj_add_event_cb(brm, on_unpair_node_click, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
 
             lv_obj_t *brml = lv_label_create(brm);
@@ -3910,7 +3910,7 @@ static void render_settings_page(void) {
     lv_obj_set_style_bg_opa(bscan, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(bscan, 1, 0);
     lv_obj_set_style_border_color(bscan, COL_AMBER, 0);
-    lv_obj_add_flag(bscan, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(bscan, true);
     lv_obj_add_event_cb(bscan, on_open_scan_click, LV_EVENT_CLICKED, (void *)(uintptr_t)0xFF);
 
     lv_obj_t *bscan_l = lv_label_create(bscan);
@@ -3928,7 +3928,7 @@ static void render_settings_page(void) {
     lv_obj_set_style_bg_opa(brec, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(brec, 1, 0);
     lv_obj_set_style_border_color(brec, g_console.reconnecting ? COL_AMBER : lv_color_hex(0x374151), 0);
-    lv_obj_add_flag(brec, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(brec, true);
     lv_obj_add_event_cb(brec, on_ble_reconnect_click, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *brec_l = lv_label_create(brec);
@@ -4029,7 +4029,7 @@ void ui_console_init(void) {
         lv_obj_t *tb = lv_obj_create(nav);
         style_clean_box(tb);
         lv_obj_set_size(tb, TAB_WIDTHS[i], 43);
-        lv_obj_add_flag(tb, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(tb, true);
         lv_obj_add_event_cb(tb, on_tab_click, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
         s_tab_x[i] = x;
         x += TAB_WIDTHS[i] + 6;
@@ -4067,7 +4067,7 @@ void ui_console_init(void) {
     lv_obj_set_style_bg_color(s_master_badge, COL_AMBER, 0);
     lv_obj_set_style_bg_opa(s_master_badge, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(s_master_badge, 6, 0);
-    lv_obj_add_flag(s_master_badge, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(s_master_badge, true);
 
     s_master_badge_lbl = lv_label_create(s_master_badge);
     lv_label_set_text(s_master_badge_lbl, "M:100%");
@@ -4149,7 +4149,7 @@ void ui_console_init(void) {
     lv_obj_set_style_bg_opa(s_blackout_btn, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(s_blackout_btn, 1, 0);
     lv_obj_set_style_border_color(s_blackout_btn, COL_RED, 0);
-    lv_obj_add_flag(s_blackout_btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(s_blackout_btn, true);
     lv_obj_add_event_cb(s_blackout_btn, on_blackout_click, LV_EVENT_CLICKED, NULL);
 
     s_blackout_lbl = lv_label_create(s_blackout_btn);
@@ -4173,8 +4173,8 @@ void ui_console_init(void) {
     lv_obj_set_size(s_blackout_frame, 800, 480);
     lv_obj_set_style_border_width(s_blackout_frame, 3, 0);
     lv_obj_set_style_border_color(s_blackout_frame, COL_RED, 0);
-    lv_obj_clear_flag(s_blackout_frame, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(s_blackout_frame, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_clickable(s_blackout_frame, false);
+    lv_obj_set_hidden(s_blackout_frame, true);
 
     // --- Flash Test White Burst Overlay ---
     s_flash_overlay = lv_obj_create(s_root);
@@ -4183,8 +4183,8 @@ void ui_console_init(void) {
     lv_obj_set_size(s_flash_overlay, 800, 480);
     lv_obj_set_style_bg_color(s_flash_overlay, COL_TEXT_MAIN, 0);
     lv_obj_set_style_bg_opa(s_flash_overlay, 0, 0);
-    lv_obj_clear_flag(s_flash_overlay, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(s_flash_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_clickable(s_flash_overlay, false);
+    lv_obj_set_hidden(s_flash_overlay, true);
 
     // --- Software Dimming Overlay ---
     s_dim_overlay = lv_obj_create(s_root);
@@ -4193,8 +4193,8 @@ void ui_console_init(void) {
     lv_obj_set_size(s_dim_overlay, 800, 480);
     lv_obj_set_style_bg_color(s_dim_overlay, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(s_dim_overlay, 0, 0);
-    lv_obj_clear_flag(s_dim_overlay, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(s_dim_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_clickable(s_dim_overlay, false);
+    lv_obj_set_hidden(s_dim_overlay, true);
 
     // --- Bottom Center Toast ---
     s_toast_box = lv_obj_create(s_root);
@@ -4207,8 +4207,8 @@ void ui_console_init(void) {
     lv_obj_set_style_radius(s_toast_box, 8, 0);
     lv_obj_set_style_border_width(s_toast_box, 1, 0);
     lv_obj_set_style_border_color(s_toast_box, COL_AMBER, 0);
-    lv_obj_clear_flag(s_toast_box, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_clickable(s_toast_box, false);
+    lv_obj_set_hidden(s_toast_box, true);
 
     s_toast_lbl = lv_label_create(s_toast_box);
     lv_label_set_text(s_toast_lbl, "");

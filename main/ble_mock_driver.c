@@ -7,21 +7,25 @@
 
 #include <stdio.h>
 #include <string.h>
+#ifdef BLE_DRIVER_TEST
+#include "ble_driver_mock.h"
+#else
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#endif
 
 static const char *TAG = "BLE_TX";
 
 #define BLE_THROTTLE_MS     60
-#define MAX_THROTTLE_SLOTS  32
+#define MASTER_SLOT         FIXTURE_COUNT
+#define MAX_THROTTLE_SLOTS  (FIXTURE_COUNT + 1)
 #define LOCAL_GRACE_MS      1500
 
 typedef struct {
     ble_cmd_type_t type;
-    int throttle_slot;
     fixture_t fixture;
     uint8_t master_dimmer;
     bool flag;
@@ -35,8 +39,9 @@ typedef struct {
 } throttle_entry_t;
 
 static QueueHandle_t s_queue = NULL;
+static portMUX_TYPE s_slot_lock = portMUX_INITIALIZER_UNLOCKED;
 static throttle_entry_t s_slots[MAX_THROTTLE_SLOTS];
-static volatile int64_t s_last_local_tx_ms[FIXTURE_COUNT];
+static int64_t s_last_local_tx_ms[FIXTURE_COUNT];
 static uint16_t s_godox_staged_addr[FIXTURE_COUNT];
 // Mark only actual brightness-bearing feedback outside local edit grace.
 static int64_t s_test_level_ms[FIXTURE_COUNT];
@@ -46,17 +51,56 @@ static int64_t now_ms(void) {
     return esp_timer_get_time() / 1000;
 }
 
-static bool same_test_target(const fixture_t *a, const fixture_t *b);
+// The UI, BLE callback and USB tasks run on different cores. Publish a
+// complete feedback snapshot and its 64-bit timestamp under the same lock.
+static void mark_local_edit(uint8_t slot) {
+    portENTER_CRITICAL(&s_slot_lock);
+    s_last_local_tx_ms[slot] = now_ms();
+    s_test_level_ms[slot] = 0;
+    portEXIT_CRITICAL(&s_slot_lock);
+}
+
+static void mark_global_edit(void) {
+    portENTER_CRITICAL(&s_slot_lock);
+    int64_t t = now_ms();
+    for (int i = 0; i < FIXTURE_COUNT; ++i) {
+        s_last_local_tx_ms[i] = t;
+        s_test_level_ms[i] = 0;
+    }
+    portEXIT_CRITICAL(&s_slot_lock);
+}
+
+static bool can_merge_feedback(uint8_t slot, int64_t t) {
+    portENTER_CRITICAL(&s_slot_lock);
+    bool ready = t - s_last_local_tx_ms[slot] > LOCAL_GRACE_MS;
+    portEXIT_CRITICAL(&s_slot_lock);
+    return ready;
+}
+
+static void record_level(uint8_t slot, const fixture_t *f, int64_t t) {
+    portENTER_CRITICAL(&s_slot_lock);
+    if (t - s_last_local_tx_ms[slot] > LOCAL_GRACE_MS) {
+        s_test_observed[slot] = *f;
+        s_test_level_ms[slot] = t;
+    }
+    portEXIT_CRITICAL(&s_slot_lock);
+}
+
+static bool same_target(const fixture_t *a, const fixture_t *b);
+static bool same_test_state(const fixture_t *a, const fixture_t *b);
 // Only the already-paired, recently online continuous lamp with recent level feedback is eligible.
 bool ble_driver_can_test_pulse(uint8_t slot) {
     if (slot >= FIXTURE_COUNT || g_console.blackout || g_console.master_dimmer != 100) return false;
     const fixture_t *f = &g_console.fixtures[slot];
     uint8_t dim;
-    if (!fixture_is_online_at(f, now_ms()) || s_test_level_ms[slot] <= 0 ||
-        now_ms() - s_test_level_ms[slot] > 16000 ||
-        !same_test_target(&s_test_observed[slot],f) || s_test_observed[slot].intensity != f->intensity ||
-        !s_test_observed[slot].on || !f->on || f->type == FIXTURE_TYPE_FLASH ||
-        !fixture_pulse_level(f->intensity, &dim) || f->mode == LIGHT_MODE_FX) return false;
+    if (f->id != slot || !fixture_is_online_at(f, now_ms()) || !f->on ||
+        f->type == FIXTURE_TYPE_FLASH || f->mode == LIGHT_MODE_FX ||
+        !fixture_pulse_level(f->intensity, &dim)) return false;
+    portENTER_CRITICAL(&s_slot_lock);
+    bool fresh = s_test_level_ms[slot] > 0 && now_ms() - s_test_level_ms[slot] <= 16000 &&
+                 same_target(&s_test_observed[slot], f) && same_test_state(&s_test_observed[slot], f);
+    portEXIT_CRITICAL(&s_slot_lock);
+    if (!fresh) return false;
     amaran_mesh_stats_t st;
     amaran_mesh_get_stats(&st);
     amaran_pair_status_t pair;
@@ -79,8 +123,9 @@ static esp_err_t test_send_level(const fixture_t *f, uint8_t level) {
         return amaran_mesh_send_brightness(f->mesh_addr, level);
     return ESP_ERR_NOT_SUPPORTED;
 }
-static bool same_test_target(const fixture_t *a, const fixture_t *b) {
-    return b->paired && a->proto == b->proto && a->mesh_addr == b->mesh_addr &&
+static bool same_target(const fixture_t *a, const fixture_t *b) {
+    return b->paired && a->id == b->id && a->type == b->type &&
+        a->proto == b->proto && a->mesh_addr == b->mesh_addr &&
         a->model == b->model && a->godox_kind == b->godox_kind &&
         a->nanlite_model == b->nanlite_model &&
         !memcmp(a->nanlite_mac,b->nanlite_mac,sizeof(a->nanlite_mac));
@@ -90,6 +135,13 @@ static bool same_test_state(const fixture_t *a, const fixture_t *b) {
            a->cct == b->cct && a->gm == b->gm && a->hue == b->hue && a->sat == b->sat &&
            !g_console.blackout && g_console.master_dimmer == 100;
 }
+static bool can_restore(const fixture_t *saved) {
+    const fixture_t current = g_console.fixtures[saved->id];
+    return same_target(saved, &current) && same_test_state(saved, &current) &&
+           fixture_is_online_at(&current, now_ms()) &&
+           (current.proto != PROTO_NANLITE_UART || nanlite_gatt_is_connected(saved->id));
+}
+
 ble_test_pulse_result_t ble_driver_test_pulse(uint8_t slot) {
     ble_test_pulse_result_t r = {.status = "not_eligible"};
     if (!ble_driver_can_test_pulse(slot)) return r;
@@ -97,21 +149,22 @@ ble_test_pulse_result_t ble_driver_test_pulse(uint8_t slot) {
     r.original = saved.intensity;
     if (!fixture_pulse_level(r.original,&r.reduced)) return r;
     // Suppress reflecting our own transitory level into the console model.
-    s_test_level_ms[slot] = 0;
-    s_last_local_tx_ms[slot] = now_ms();
+    mark_local_edit(slot);
     esp_err_t down = test_send_level(&saved,r.reduced);
     vTaskDelay(pdMS_TO_TICKS(700));
     // Never restore a stale value to a different or externally edited slot.
-    const fixture_t current = g_console.fixtures[slot];
-    if (!same_test_target(&saved,&current) || !same_test_state(&saved,&current)) {
+    if (!can_restore(&saved)) {
         r.status = "state_changed";
         return r;
     }
-    s_last_local_tx_ms[slot] = now_ms();
+    mark_local_edit(slot);
     esp_err_t restored = test_send_level(&saved,r.original);
-    if (restored != ESP_OK && same_test_target(&saved,&g_console.fixtures[slot]) &&
-        same_test_state(&saved,&g_console.fixtures[slot])) {
+    if (restored != ESP_OK) {
         vTaskDelay(pdMS_TO_TICKS(100));
+        if (!can_restore(&saved)) {
+            r.status = "state_changed";
+            return r;
+        }
         restored = test_send_level(&saved,r.original);
     }
     r.restore_sent = restored == ESP_OK;
@@ -137,19 +190,13 @@ static void send_godox_settings(const fixture_t *f) {
 static void send_mesh_fixture(const fixture_t *queued, const char *action, bool power) {
     if (!queued || queued->id >= FIXTURE_COUNT) return;
     const fixture_t *current = &g_console.fixtures[queued->id];
-    // Ignore pending slider events if a different fixture/profile took over this slot.
-    if (!current->paired || current->mesh_addr != queued->mesh_addr ||
-        current->proto != queued->proto || current->godox_kind != queued->godox_kind ||
-        current->nanlite_model != queued->nanlite_model ||
-        (fixture_uses_nanlite(current) && memcmp(current->nanlite_mac, queued->nanlite_mac, 6)) ||
-        current->model != queued->model || current->type != queued->type) return;
-    fixture_t output = *queued;
+    // A pending edit can outlive a power transition, scene change or re-pair.
+    fixture_t output = *current;
+    if (!same_target(queued, &output) || !fixture_is_online_at(&output, now_ms())) return;
     fixture_limit_color(&output);
     const fixture_t *f = &output;
     if (!fixture_uses_mesh(f) || f->mesh_addr < 0x0002) return;
-    if (f->id < FIXTURE_COUNT) {
-        s_last_local_tx_ms[f->id] = now_ms();
-    }
+    mark_local_edit(f->id);
 
     uint8_t eff = fixture_get_effective_intensity(f);
     bool live = amaran_mesh_is_ready() && f->paired && (f->mesh_addr >= 0x0002);
@@ -185,8 +232,8 @@ static void send_mesh_fixture(const fixture_t *queued, const char *action, bool 
             send_godox_power(f, true);
             vTaskDelay(pdMS_TO_TICKS(100));
         }
-        if (current->on && !g_console.blackout && current->mesh_addr == f->mesh_addr &&
-            current->godox_kind == f->godox_kind) send_godox_settings(current);
+        if (current->on && !g_console.blackout && same_target(f, current) &&
+            fixture_is_online_at(current, now_ms())) send_godox_settings(current);
         return;
     }
 
@@ -215,14 +262,12 @@ static void send_mesh_fixture(const fixture_t *queued, const char *action, bool 
 
 static void send_nanlite_uart_fixture(const fixture_t *queued, const char *action, bool power) {
     if (!queued || queued->id >= FIXTURE_COUNT) return;
-    const fixture_t *current = &g_console.fixtures[queued->id];
-    if (!current->paired || current->proto != PROTO_NANLITE_UART ||
-        current->nanlite_model != queued->nanlite_model ||
-        memcmp(current->nanlite_mac, queued->nanlite_mac, 6)) return;
-    fixture_t output = *queued;
+    fixture_t output = g_console.fixtures[queued->id];
+    if (output.proto != PROTO_NANLITE_UART || !same_target(queued, &output) ||
+        !fixture_is_online_at(&output, now_ms())) return;
     fixture_limit_color(&output);
     const fixture_t *f = &output;
-    s_last_local_tx_ms[f->id] = now_ms();
+    mark_local_edit(f->id);
 
     uint8_t eff = fixture_get_effective_intensity(f);
     bool live = nanlite_gatt_is_connected(f->id);
@@ -270,14 +315,15 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
     case BLE_CMD_MASTER_SYNC:
         if (!g_console.blackout) {
             for (int i = 0; i < FIXTURE_COUNT; i++) {
+                if (g_console.blackout) break;
                 const fixture_t *f = &g_console.fixtures[i];
                 if (!f->paired || !f->on || !fixture_is_online_at(f, now_ms())) continue;
                 if (f->proto == PROTO_NANLITE_UART) {
-                    s_last_local_tx_ms[i] = now_ms();
+                    mark_local_edit(i);
                     nanlite_gatt_send_brightness(f->id, fixture_get_effective_intensity(f));
                     vTaskDelay(pdMS_TO_TICKS(15));
                 } else if (amaran_mesh_is_ready() && fixture_uses_mesh(f) && f->mesh_addr >= 0x0002) {
-                    s_last_local_tx_ms[i] = now_ms();
+                    mark_local_edit(i);
                     if (f->proto == PROTO_GODOX_MESH)
                         send_godox_settings(f);
                     else
@@ -289,8 +335,7 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
         ESP_LOGI(TAG, "[MASTER SYNC] Grand Master -> %u%%", m->master_dimmer);
         break;
     case BLE_CMD_BLACKOUT: {
-        int64_t t = now_ms();
-        for (int i = 0; i < AMARAN_SLOT_COUNT; i++) s_last_local_tx_ms[i] = t;
+        mark_global_edit();
         if (m->flag) {
             if (amaran_mesh_is_ready()) {
                 amaran_mesh_send_onoff(AMARAN_GROUP_ALL, false);
@@ -308,6 +353,7 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
             }
         } else {
             for (int i = 0; i < FIXTURE_COUNT; i++) {
+                if (g_console.blackout) break;
                 const fixture_t *f = &g_console.fixtures[i];
                 if (!f->paired) continue;
                 if (f->proto == PROTO_NANLITE_UART) {
@@ -402,7 +448,7 @@ void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_st
     bool godox = f->proto == PROTO_GODOX_MESH;
     bool nanlite_mesh = f->proto == PROTO_NANLITE_MESH;
     bool staged = godox && !f->on && s_godox_staged_addr[idx] == src_addr;
-    if (!st->presence_only && !staged && t - s_last_local_tx_ms[idx] > LOCAL_GRACE_MS) {
+    if (!g_console.blackout && !st->presence_only && !staged && can_merge_feedback(idx, t)) {
         if (nanlite_mesh) {
             merge_nanlite(f, st, st->command_type);
         } else {
@@ -410,8 +456,8 @@ void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_st
             if (!godox) f->on = st->on;
             uint8_t pct = (uint8_t)((st->intensity + 5) / 10);
             if (pct > 100) pct = 100;
-            if (!godox || g_console.master_dimmer == 100)
-                f->intensity = pct;
+            // Device feedback is the scaled output. Keep the channel fader independent.
+            if (g_console.master_dimmer == 100) f->intensity = pct;
             if (st->is_hs && f->type == FIXTURE_TYPE_RGB_CCT) {
                 if (f->mode != LIGHT_MODE_WHEEL) f->mode = LIGHT_MODE_HSI;
                 f->hue = st->hue;
@@ -424,10 +470,9 @@ void ble_driver_on_amaran_status(uint16_t src_addr, int8_t rssi, const amaran_st
                 f->gm = fixture_gm_scale(f) == GM_NONE ? 0 : (int8_t)(godox ? st->gm : st->gm * 10);
             }
         }
-        if (!g_console.blackout && g_console.master_dimmer == 100 &&
+        if (g_console.master_dimmer == 100 &&
             (!nanlite_mesh || st->command_type == NANLITE_OPT_BRIGHTNESS || st->command_type == NANLITE_OPT_STATE)) {
-            s_test_observed[idx] = *f;
-            s_test_level_ms[idx] = t;
+            record_level(idx, f, t);
         }
     }
 
@@ -452,16 +497,19 @@ void ble_driver_on_nanlite_uart_status(uint8_t slot, bool connected,
     f->connected = connected;
     if (connected) f->last_seen_ms = t;
 
-    if (connected && st && st->valid && !st->presence_only &&
-        t - s_last_local_tx_ms[slot] > LOCAL_GRACE_MS) {
+    if (!g_console.blackout && connected && st && st->valid && !st->presence_only &&
+        can_merge_feedback(slot, t)) {
         merge_nanlite(f, st, param);
-        if (!g_console.blackout && g_console.master_dimmer == 100 &&
+        if (g_console.master_dimmer == 100 &&
             (param == NANLITE_OPT_BRIGHTNESS || param == NANLITE_OPT_STATE)) {
-            s_test_observed[slot] = *f;
-            s_test_level_ms[slot] = t;
+            record_level(slot, f, t);
         }
     }
-    if (!connected) s_test_level_ms[slot] = 0;
+    if (!connected) {
+        portENTER_CRITICAL(&s_slot_lock);
+        s_test_level_ms[slot] = 0;
+        portEXIT_CRITICAL(&s_slot_lock);
+    }
 
     if (before.connected != f->connected || before.on != f->on || before.mode != f->mode ||
         before.intensity != f->intensity || before.cct != f->cct ||
@@ -470,66 +518,81 @@ void ble_driver_on_nanlite_uart_status(uint8_t slot, bool connected,
     }
 }
 
+// Keep only the latest continuous edit before it can fill the command queue.
+// Never hold the cross-core lock while sending BLE frames or waiting on a queue.
+static void coalesce(int slot, const ble_msg_t *msg) {
+    portENTER_CRITICAL(&s_slot_lock);
+    s_slots[slot].msg = *msg;
+    s_slots[slot].pending = true;
+    portEXIT_CRITICAL(&s_slot_lock);
+}
+
+static void dispatch_pending(void) {
+    int64_t t = now_ms();
+    portENTER_CRITICAL(&s_slot_lock);
+    for (int i = 0; i < MAX_THROTTLE_SLOTS; ++i) {
+        throttle_entry_t *entry = &s_slots[i];
+        if (!entry->pending || t - entry->last_sent_ms < BLE_THROTTLE_MS) continue;
+        ble_msg_t msg = entry->msg;
+        entry->pending = false;
+        entry->last_sent_ms = t;
+        portEXIT_CRITICAL(&s_slot_lock);
+
+        dispatch_ble_msg(&msg);
+        t = now_ms();
+        portENTER_CRITICAL(&s_slot_lock);
+    }
+    portEXIT_CRITICAL(&s_slot_lock);
+}
+
 static void ble_comm_task(void *arg) {
     (void)arg;
     ESP_LOGI(TAG, "Core %d BLE Dispatcher ready (Amaran + Godox + Nanlite + 60ms throttle, Wi-Fi disabled)", xPortGetCoreID());
-
     ble_msg_t msg;
     for (;;) {
-        if (xQueueReceive(s_queue, &msg, pdMS_TO_TICKS(15)) == pdTRUE) {
-            if (msg.throttle_slot >= 0 && msg.throttle_slot < MAX_THROTTLE_SLOTS) {
-                throttle_entry_t *e = &s_slots[msg.throttle_slot];
-                int64_t t = now_ms();
-                if (t - e->last_sent_ms >= BLE_THROTTLE_MS) {
-                    e->last_sent_ms = t;
-                    e->pending = false;
-                    dispatch_ble_msg(&msg);
-                } else {
-                    e->msg = msg;
-                    e->pending = true;
-                }
-            } else {
-                dispatch_ble_msg(&msg);
-            }
-        }
-
-        int64_t t = now_ms();
-        for (int i = 0; i < MAX_THROTTLE_SLOTS; i++) {
-            if (s_slots[i].pending && (t - s_slots[i].last_sent_ms >= BLE_THROTTLE_MS)) {
-                s_slots[i].last_sent_ms = t;
-                s_slots[i].pending = false;
-                dispatch_ble_msg(&s_slots[i].msg);
-            }
-        }
+        if (xQueueReceive(s_queue, &msg, pdMS_TO_TICKS(15)) == pdTRUE) dispatch_ble_msg(&msg);
+        dispatch_pending();
     }
 }
 
 void ble_mock_driver_start(void) {
     if (s_queue) return;
     memset(s_slots, 0, sizeof(s_slots));
-    memset((void *)s_last_local_tx_ms, 0, sizeof(s_last_local_tx_ms));
     s_queue = xQueueCreate(32, sizeof(ble_msg_t));
     xTaskCreatePinnedToCore(ble_comm_task, "ble_comm_task", 5120, NULL, 4, NULL, 0);
 }
 
 static void enqueue_msg(const ble_msg_t *m) {
     if (!s_queue) return;
-    xQueueSend(s_queue, m, 0);
+    // Immediate commands supersede older edits, but not edits queued after them.
+    portENTER_CRITICAL(&s_slot_lock);
+    if (m->type == BLE_CMD_SCENE_APPLY || m->type == BLE_CMD_BLACKOUT) {
+        for (int i = 0; i < MAX_THROTTLE_SLOTS; ++i) s_slots[i].pending = false;
+    } else if (m->type == BLE_CMD_MASTER_SYNC) {
+        s_slots[MASTER_SLOT].pending = false;
+    } else if ((m->type == BLE_CMD_POWER || m->type == BLE_CMD_FIXTURE_UPDATE) &&
+               m->fixture.id < FIXTURE_COUNT) {
+        s_slots[m->fixture.id].pending = false;
+    }
+    portEXIT_CRITICAL(&s_slot_lock);
+    if (xQueueSend(s_queue, m, 0) != pdTRUE) ESP_LOGW(TAG, "BLE queue full, command %d dropped", m->type);
 }
 
-void ble_mock_emit_fixture(const fixture_t *f, const char *action_desc, int throttle_slot) {
-    if (!f) return;
-    ble_msg_t m = {0};
-    m.type = BLE_CMD_FIXTURE_UPDATE;
-    m.throttle_slot = throttle_slot;
+void ble_mock_emit_fixture(const fixture_t *f, const char *action_desc, ble_update_policy_t policy) {
+    if (!s_queue || !f || f->id >= FIXTURE_COUNT) return;
+    ble_msg_t m = {.type = BLE_CMD_FIXTURE_UPDATE};
+    // Prevent a poll from replacing a local edit while it waits for dispatch.
+    mark_local_edit(f->id);
     m.fixture = *f;
     snprintf(m.action, sizeof(m.action), "%s", action_desc ? action_desc : "更新");
-    enqueue_msg(&m);
+    if (policy == BLE_UPDATE_COALESCED) coalesce(f->id, &m);
+    else enqueue_msg(&m);
 }
 
 void ble_emit_power(const fixture_t *f) {
-    if (!f) return;
-    ble_msg_t m = {.type = BLE_CMD_POWER, .throttle_slot = -1, .fixture = *f};
+    if (!f || f->id >= FIXTURE_COUNT) return;
+    mark_local_edit(f->id);
+    ble_msg_t m = {.type = BLE_CMD_POWER, .fixture = *f};
     snprintf(m.action, sizeof(m.action), "power=%d", f->on);
     enqueue_msg(&m);
 }
@@ -537,15 +600,17 @@ void ble_emit_power(const fixture_t *f) {
 void ble_mock_emit_master(uint8_t master_dimmer, bool immediate) {
     ble_msg_t m = {0};
     m.type = BLE_CMD_MASTER_SYNC;
-    m.throttle_slot = immediate ? -1 : (MAX_THROTTLE_SLOTS - 1);
+    if (!s_queue) return;
+    mark_global_edit();
     m.master_dimmer = master_dimmer;
-    enqueue_msg(&m);
+    if (immediate) enqueue_msg(&m);
+    else coalesce(MASTER_SLOT, &m);
 }
 
 void ble_mock_emit_blackout(bool active) {
     ble_msg_t m = {0};
+    mark_global_edit();
     m.type = BLE_CMD_BLACKOUT;
-    m.throttle_slot = -1;
     m.flag = active;
     enqueue_msg(&m);
 }
@@ -553,8 +618,8 @@ void ble_mock_emit_blackout(bool active) {
 void ble_mock_emit_scene_apply(const scene_t *sc) {
     if (!sc) return;
     ble_msg_t m = {0};
+    mark_global_edit();
     m.type = BLE_CMD_SCENE_APPLY;
-    m.throttle_slot = -1;
     m.master_dimmer = sc->master_dimmer;
     snprintf(m.action, sizeof(m.action), "%s", sc->name);
     enqueue_msg(&m);
@@ -564,7 +629,6 @@ void ble_mock_emit_scene_save(const scene_t *sc) {
     if (!sc) return;
     ble_msg_t m = {0};
     m.type = BLE_CMD_SCENE_SAVE;
-    m.throttle_slot = -1;
     m.master_dimmer = sc->master_dimmer;
     snprintf(m.action, sizeof(m.action), "%s", sc->name);
     enqueue_msg(&m);
@@ -574,7 +638,6 @@ void ble_mock_emit_flash_test(const fixture_t *f) {
     if (!f) return;
     ble_msg_t m = {0};
     m.type = BLE_CMD_FLASH_TEST;
-    m.throttle_slot = -1;
     m.fixture = *f;
     enqueue_msg(&m);
 }
@@ -582,7 +645,6 @@ void ble_mock_emit_flash_test(const fixture_t *f) {
 void ble_mock_emit_reconnect(bool finished) {
     ble_msg_t m = {0};
     m.type = BLE_CMD_RECONNECT_ALL;
-    m.throttle_slot = -1;
     m.flag = finished;
     enqueue_msg(&m);
 }
@@ -590,7 +652,6 @@ void ble_mock_emit_reconnect(bool finished) {
 void ble_mock_emit_sys(const char *msg) {
     ble_msg_t m = {0};
     m.type = BLE_CMD_SYS_INFO;
-    m.throttle_slot = -1;
     snprintf(m.action, sizeof(m.action), "%s", msg ? msg : "");
     enqueue_msg(&m);
 }
