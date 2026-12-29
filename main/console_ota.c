@@ -9,12 +9,13 @@
 #include "esp_image_format.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
+#include "esp_sleep.h"
 #include "esp_timer.h"
 #include <stdatomic.h>
 
 #define REQUEST_MAGIC 0x4c434f54u
 #define TAG "CONSOLE_OTA"
-static RTC_NOINIT_ATTR uint32_t request_token;
+static RTC_DATA_ATTR uint32_t request_token;
 static bool active;
 static atomic_bool cancelled, approved;
 static lv_obj_t *subtitle, *status, *digest, *install;
@@ -33,14 +34,25 @@ bool console_ota_available(void) {
            esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
 }
 
+// On this S3 a software restart from the display task can be reported as
+// a watchdog reset. Use a one-shot timer wake with retained RTC data, so an
+// unrelated reset or power cycle never enters the update service.
+static void reboot(uint32_t token) {
+    request_token = token;
+    ch422g_set_backlight(false);
+    ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup(300000));
+    esp_deep_sleep_start();
+}
+
 void console_ota_request(void) {
     if (!console_ota_available()) return;
-    request_token = REQUEST_MAGIC;
-    esp_restart();
+    reboot(REQUEST_MAGIC);
 }
 
 bool console_ota_take_request(void) {
-    active = esp_reset_reason() == ESP_RST_SW && request_token == REQUEST_MAGIC && console_ota_available();
+    active = esp_reset_reason() == ESP_RST_DEEPSLEEP &&
+             esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER &&
+             request_token == REQUEST_MAGIC && console_ota_available();
     request_token = 0;
     return active;
 }
@@ -110,7 +122,7 @@ static void finish(const char *message) {
         display_lvgl_unlock();
     }
     vTaskDelay(pdMS_TO_TICKS(1350));
-    esp_restart();
+    reboot(0);
 }
 
 static bool review_image(void) {
