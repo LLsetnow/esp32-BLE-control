@@ -26,6 +26,7 @@ void ble_mock_emit_fixture(const fixture_t *f, const char *action_desc, ble_upda
 void ble_emit_power(const fixture_t *f);
 void ble_mock_emit_master(uint8_t master_dimmer, bool immediate);
 void ble_mock_emit_blackout(bool active);
+void ble_emit_scene_frame(const fixture_t *f, bool power);
 void ble_mock_emit_scene_apply(const scene_t *sc);
 void ble_mock_emit_scene_save(const scene_t *sc);
 void ble_mock_emit_flash_test(const fixture_t *f);

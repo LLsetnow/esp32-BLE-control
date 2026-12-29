@@ -1,3 +1,4 @@
+#include "scene_fade.h"
 #include "ui_internal.h"
 #include <stdatomic.h>
 
@@ -234,6 +235,10 @@ void ui_render_screen(void) {
 
 static void feedback_timer_cb(lv_timer_t *timer) {
     (void)timer;
+    if (scene_fade_tick(lv_tick_get())) {
+        if (g_console.active_tab == TAB_SCENES) ui_update_header();
+        else ui_console_notify_remote_state();
+    }
     fixture_state_drain();
 }
 

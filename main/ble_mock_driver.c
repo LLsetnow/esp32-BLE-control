@@ -1,3 +1,4 @@
+#include "scene_fade.h"
 #include "ble_mock_driver.h"
 #include "fixture_pulse.h"
 #include "amaran_mesh.h"
@@ -242,7 +243,7 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
     case BLE_CMD_FIXTURE_UPDATE: {
         const fixture_t *f = &m->fixture;
         if (fixture_uses_mesh(f)) {
-            send_mesh_fixture(f, m->action, m->type == BLE_CMD_POWER);
+            send_mesh_fixture(f, m->action, m->type == BLE_CMD_POWER || m->flag);
         } else if (f->proto == PROTO_NANLITE_UART) {
             send_nanlite_uart_fixture(f, m->action, m->type == BLE_CMD_POWER);
         } else if (f->proto == PROTO_BLE_GATT) {
@@ -374,6 +375,20 @@ static void coalesce(int slot, const ble_msg_t *msg) {
     portEXIT_CRITICAL(&s_slot_lock);
 }
 
+void ble_emit_scene_frame(const fixture_t *f, bool power) {
+    if (!s_queue || f->id >= FIXTURE_COUNT) return;
+    fixture_state_mark_edit(f->id);
+    ble_msg_t msg = {.type = BLE_CMD_FIXTURE_UPDATE, .fixture = *f, .action = "fade"};
+    portENTER_CRITICAL(&s_slot_lock);
+    throttle_entry_t *entry = &s_slots[f->id];
+    // Preserve a pending Godox power edge while skipping intermediate frames.
+    msg.flag = f->proto == PROTO_GODOX_MESH &&
+        (power || (entry->pending && entry->msg.flag && fixture_same_target(&entry->msg.fixture, f)));
+    entry->msg = msg;
+    entry->pending = true;
+    portEXIT_CRITICAL(&s_slot_lock);
+}
+
 static void dispatch_pending(void) {
     int64_t t = now_ms();
     portENTER_CRITICAL(&s_slot_lock);
@@ -426,6 +441,7 @@ static void enqueue_msg(const ble_msg_t *m) {
 }
 
 void ble_mock_emit_fixture(const fixture_t *f, const char *action_desc, ble_update_policy_t policy) {
+    scene_fade_cancel();
     if (!s_queue || !f || f->id >= FIXTURE_COUNT) return;
     ble_msg_t m = {.type = BLE_CMD_FIXTURE_UPDATE};
     // Prevent a poll from replacing a local edit while it waits for dispatch.
@@ -437,6 +453,7 @@ void ble_mock_emit_fixture(const fixture_t *f, const char *action_desc, ble_upda
 }
 
 void ble_emit_power(const fixture_t *f) {
+    scene_fade_cancel();
     if (!f || f->id >= FIXTURE_COUNT) return;
     fixture_state_mark_edit(f->id);
     ble_msg_t m = {.type = BLE_CMD_POWER, .fixture = *f};
@@ -445,6 +462,7 @@ void ble_emit_power(const fixture_t *f) {
 }
 
 void ble_mock_emit_master(uint8_t master_dimmer, bool immediate) {
+    scene_fade_cancel();
     ble_msg_t m = {0};
     m.type = BLE_CMD_MASTER_SYNC;
     if (!s_queue) return;
@@ -455,6 +473,7 @@ void ble_mock_emit_master(uint8_t master_dimmer, bool immediate) {
 }
 
 void ble_mock_emit_blackout(bool active) {
+    scene_fade_cancel();
     ble_msg_t m = {0};
     fixture_state_mark_all();
     m.type = BLE_CMD_BLACKOUT;

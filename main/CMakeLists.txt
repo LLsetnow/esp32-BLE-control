@@ -3,10 +3,13 @@ file(GLOB FONT_SRCS "fonts/*.c")
 idf_component_register(
     SRCS
         "main.c"
+        "console_ota.c"
+        "ota_transport.c"
         "ch422g_io.c"
         "gt911_touch.c"
         "fixture_model.c"
         "fixture_state.c"
+        "scene_fade.c"
         "amaran_telink.c"
         "amaran_profile.c"
         "fixture_identity.c"
@@ -40,6 +43,9 @@ idf_component_register(
         "${IDF_PATH}/components/bt/esp_ble_mesh/common/include"
     REQUIRES
         bt
+        app_update
+        bootloader_support
+        esp_app_format
         esp_lcd
         esp_driver_i2c
         esp_driver_gpio

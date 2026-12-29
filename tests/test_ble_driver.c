@@ -1,6 +1,7 @@
 #define BLE_DRIVER_TEST
 #include "../main/ble_mock_driver.c"
 #include "../main/fixture_state.c"
+#include "../main/scene_fade.c"
 
 console_state_t g_console;
 const ad200_step_t k_ad200_steps[AD200_STEP_COUNT] = {0};
@@ -193,6 +194,80 @@ static void test_dispatch(fixture_proto_t proto) {
     assert(sends == 3);
 }
 
+// Only target resolution is stubbed. Exercise the actual fade clock, model,
+// command coalescing, manual takeover and packet routing together.
+void scene_apply(uint8_t id) {
+    const scene_t *scene = &g_console.scenes[id];
+    fixture_t *f = &g_console.fixtures[0];
+    f->on = scene->snaps[0].on;
+    f->intensity = scene->snaps[0].intensity;
+    f->cct = scene->snaps[0].cct;
+    g_console.master_dimmer = scene->master_dimmer;
+    g_console.blackout = false;
+    g_console.active_scene_id = id;
+}
+
+static void test_fades(void) {
+    fixture_t *f = setup(PROTO_AMARAN_MESH);
+    scene_t *scene = &g_console.scenes[0];
+    scene->master_dimmer = 100;
+    scene->snaps[0] = (fixture_snapshot_t){.on=true, .cct=3200, .intensity=40};
+    g_console.master_dimmer = 50;
+    uint32_t start = UINT32_MAX - 400;
+    scene_fade_start(0, 1000, start);
+    assert(scene_fade_active() && f->intensity == 80 && f->cct == 5600);
+    assert(!scene_fade_tick(start + 99));
+    assert(scene_fade_tick(start + 500));
+    assert(f->cct == 4400 && g_console.master_dimmer == 75);
+    dispatch_pending();
+    assert(sends == 1 && last_level == 40);
+    clock_ms += 1000;
+    assert(scene_fade_tick(start + 1150));
+    assert(f->cct == 3200 && f->intensity == 40 && g_console.master_dimmer == 100);
+    assert(!scene_fade_active());
+    dispatch_pending();
+    assert(sends == 2 && last_level == 40);
+
+    scene->snaps[0].on = false;
+    scene_fade_start(0, 2000, 0);
+    assert(scene_fade_tick(1000) && f->on && f->intensity == 20);
+    assert(scene_fade_tick(2000) && !f->on && f->intensity == 40);
+    clock_ms += 2000;
+    dispatch_pending();
+    assert(last_level == 0);
+    scene->snaps[0].on = true;
+    scene_fade_start(0, 2000, 0);
+    assert(f->on && !f->intensity);
+    assert(scene_fade_tick(500) && f->intensity == 10);
+    scene_fade_start(0, 500, 500);
+    assert(f->intensity == 10);
+    f->intensity = 67;
+    ble_mock_emit_fixture(f, "manual", BLE_UPDATE_IMMEDIATE);
+    dispatch_command();
+    assert(!scene_fade_tick(1000) && f->intensity == 67 && last_level == 67);
+    assert(g_console.active_scene_id == -1);
+    scene_fade_start(0, 1000, 0);
+    g_console.blackout = true;
+    ble_mock_emit_blackout(true);
+    dispatch_command();
+    assert(!scene_fade_tick(1500) && g_console.blackout && last_level == 0);
+    scene_fade_start(0, 0, 0);
+    dispatch_command();
+    assert(!scene_fade_active() && !g_console.blackout && last_level == 40);
+
+    f = setup(PROTO_GODOX_MESH);
+    f->on = false;
+    g_console.scenes[0].master_dimmer = 100;
+    g_console.scenes[0].snaps[0] = (fixture_snapshot_t){.on=true, .intensity=80, .cct=5600};
+    scene_fade_start(0, 500, 0);
+    scene_fade_tick(250);
+    dispatch_pending();
+    assert(sends == 2 && last_level == 40);
+    scene_fade_tick(500);
+    dispatch_pending();
+    assert(sends == 3 && last_level == 80);
+}
+
 static void test_global_edits(void) {
     fixture_t *f = setup(PROTO_AMARAN_MESH);
     amaran_status_t st = {.valid=true, .on=true, .intensity=800, .cct_kelvin=5600};
@@ -282,6 +357,7 @@ int main(void) {
     test_dispatch(PROTO_NANLITE_MESH);
     test_dispatch(PROTO_NANLITE_UART);
     test_dispatch(PROTO_GODOX_MESH);
+    test_fades();
     test_global_edits();
     test_pulse();
     puts("BLE driver feedback and dispatch passed");
