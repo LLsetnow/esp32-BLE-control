@@ -80,6 +80,16 @@ static void gatts(esp_gatts_cb_event_t event, esp_gatt_if_t iface, esp_ble_gatts
         if (p->start.status != ESP_GATT_OK || esp_ble_gap_config_adv_data(&adv) != ESP_OK) failed = true;
         break;
     }
+    case ESP_GATTS_CONNECT_EVT: {
+        // Request a shorter interval for acknowledged writes. The central
+        // can keep its original interval without changing the protocol.
+        esp_ble_conn_update_params_t params = {
+            .min_int = 12, .max_int = 24, .latency = 0, .timeout = 400,
+        };
+        memcpy(params.bda, p->connect.remote_bda, sizeof(params.bda));
+        esp_ble_gap_update_conn_params(&params);
+        break;
+    }
     case ESP_GATTS_WRITE_EVT: {
         if (!p->write.need_rsp) break;
         ota_request_t r = {.conn = p->write.conn_id, .transaction = p->write.trans_id, .len = p->write.len};

@@ -18,7 +18,7 @@
 static RTC_DATA_ATTR uint32_t request_token;
 static bool active;
 static atomic_bool cancelled, approved;
-static lv_obj_t *subtitle, *status, *digest, *install;
+static lv_obj_t *subtitle, *status, *digest, *install, *cancel_button, *progress;
 static const esp_partition_t *target;
 static esp_ota_handle_t writer;
 static bool writing;
@@ -51,7 +51,7 @@ void console_ota_request(void) {
 
 bool console_ota_take_request(void) {
     active = esp_reset_reason() == ESP_RST_DEEPSLEEP &&
-             esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER &&
+             (esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_TIMER)) &&
              request_token == REQUEST_MAGIC && console_ota_available();
     request_token = 0;
     return active;
@@ -109,7 +109,14 @@ static void draw_screen(void) {
     subtitle = label(root, UI_OTA_INIT, &ui_font_16, COL_TEXT_MAIN, 122);
     status = label(root, "", &ui_font_16, COL_TEXT_MUTED, 178);
     digest = label(root, "", &ui_font_20, COL_TEXT_MAIN, 244);
-    button(root, UI_OTA_CANCEL, false);
+    progress = lv_bar_create(root);
+    lv_obj_set_size(progress, 432, 10);
+    lv_obj_align(progress, LV_ALIGN_CENTER, 0, 8);
+    lv_obj_set_style_bg_color(progress, COL_BG_ELEVATED, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(progress, COL_AMBER, LV_PART_INDICATOR);
+    lv_obj_set_hidden(progress, true);
+    cancel_button = button(root, UI_OTA_CANCEL, false);
+    lv_obj_align(cancel_button, LV_ALIGN_BOTTOM_MID, 0, -44);
     install = button(root, UI_OTA_INSTALL, true);
     lv_obj_set_hidden(install, true);
 }
@@ -118,6 +125,8 @@ static void finish(const char *message) {
     if (writing) esp_ota_abort(writer);
     if (display_lvgl_lock(500)) {
         lv_obj_set_hidden(install, true);
+        lv_obj_set_hidden(cancel_button, true);
+        lv_obj_set_hidden(progress, true);
         lv_label_set_text(status, message);
         display_lvgl_unlock();
     }
@@ -145,6 +154,8 @@ static bool review_image(void) {
     lv_label_set_text_fmt(subtitle, UI_OTA_VERSION, current->version, desc.version);
     lv_label_set_text(status, UI_OTA_REVIEW);
     lv_label_set_text(digest, hash);
+    lv_obj_set_hidden(progress, true);
+    lv_obj_align(cancel_button, LV_ALIGN_BOTTOM_MID, -130, -44);
     lv_obj_set_hidden(install, false);
     display_lvgl_unlock();
     return true;
@@ -165,6 +176,8 @@ static bool process(const ota_request_t *r) {
     int pct = (int)(100u * stream.written / stream.size);
     if (pct != last_pct && display_lvgl_lock(100)) {
         lv_label_set_text_fmt(status, UI_OTA_RX, (unsigned)pct);
+        lv_obj_set_hidden(progress, false);
+        lv_bar_set_value(progress, pct, LV_ANIM_OFF);
         display_lvgl_unlock();
         last_pct = pct;
     }
