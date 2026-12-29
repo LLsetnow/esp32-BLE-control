@@ -18,6 +18,12 @@ class IngestionTests(unittest.TestCase):
         out=json.dumps(server.validate(payload()))
         for secret in ("PRIVATE_NAME","KEY","foo@example.com","13800000000","AA:BB:CC:DD:EE:FF","SECRET"): self.assertNotIn(secret,out)
         self.assertIn("BLE-UART",out)
+    def test_chinese_text_does_not_hide_addresses(self):
+        p = payload()
+        p["report"]["notes"] = "邮箱user@example.com电话13800000000地址192.168.1.1蓝牙AA:BB:CC:DD:EE:FF密钥" + "a" * 32
+        self.assertEqual(server.validate(p)["notes"],
+                         "邮箱[email redacted]电话[phone redacted]地址[IP redacted]蓝牙[address redacted]密钥[hex redacted]")
+
     def test_arbitrary_hex_rejected(self):
         p=payload();p["report"]["browser_ble"]["probe_results"][0]["tx_hex"]="a"*32
         with self.assertRaises(ValueError): server.validate(p)

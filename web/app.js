@@ -1,5 +1,5 @@
-import {WEB_VERSION,BASE_COMMIT,SERVICES,SERVICE_IDS,COMMANDS,classify,parseFirmwareLine,makeReport,uartReadBrightness,uartWriteBrightness,dimLevel,validateBrightnessResponse,hex,INFO_FIELDS,decodeInfoValue,parseAdvertisement,mergeAdvertisement,identifyFixture} from './diagnostics.js?v=0.6.0';
-import {CATALOG,modelEvidence} from './catalog.js?v=0.6.0';
+import {WEB_VERSION,BASE_COMMIT,SERVICES,SERVICE_IDS,COMMANDS,classify,parseFirmwareLine,makeReport,uartReadBrightness,uartWriteBrightness,dimLevel,validateBrightnessResponse,allowsUartProbe,INFO_FIELDS,decodeInfoValue,parseAdvertisement,mergeAdvertisement,identifyFixture} from './diagnostics.js?v=0.6.1';
+import {CATALOG,modelEvidence} from './catalog.js?v=0.6.1';
 const $=id=>document.getElementById(id);
 function fillSelect(el,options,placeholder){el.replaceChildren();el.add(new Option(placeholder,''));for(const v of options)el.add(new Option(v,v));el.disabled=!options.length}
 function updateModelEvidence(){text('modelEvidence',modelEvidence($('brand').value,$('fixtureModel').value).label);renderIdentity()}
@@ -17,7 +17,7 @@ function log(msg,failed=false){const li=document.createElement('li');if(failed)l
 function step(id,state){$(id).className=state}
 function capabilities(){const e=$('browserNotice');const available=[];if(environment.bluetooth)available.push('Web Bluetooth');if(environment.serial)available.push('Web Serial');if(!environment.secure){e.textContent='当前页面不是安全上下文。请通过 HTTPS 或 localhost 打开。';return}e.textContent=available.length?'浏览器能力：'+available.join(' / ')+' 可用；实际访问仍需选择设备授权。':'当前浏览器不支持 Web Bluetooth / Web Serial，请用桌面 Chrome 或 Edge 打开。';if(available.length)e.classList.add('good');if(!environment.bluetooth)e.textContent+=' 网页直连不可用：请使用支持 Web Bluetooth 的桌面 Chrome / Edge。'}
 function canBlePulse(){
- const declared=ble.declaredAtConnect;return !!(device&&server?.connected&&ble.connected&&declared?.brand==='Nanlite 南光'&&declared?.model==='PavoTube II 6C'&&ble.probes?.some(p=>p.kind==='uart_brightness'&&p.status==='ok'&&dimLevel(p.brightness)!==null));
+ return !!(device&&server?.connected&&ble.connected&&allowsUartProbe(ble)&&ble.probes?.some(p=>p.kind==='uart_brightness'&&p.status==='ok'&&dimLevel(p.brightness)!==null));
 }
 function buttons(){$('choose').disabled=ui.pulseBusy||!environment.secure||!environment.bluetooth||ui.bleBusy||!!ble.connected;$('disconnect').disabled=!device||ui.pulseBusy;$('serialConnect').disabled=ui.pulseBusy||!environment.secure||!environment.serial||ui.serialBusy||!!port;$('serialDisconnect').disabled=!port||serialClosing||ui.pulseBusy;document.querySelectorAll('.serial-action').forEach(b=>b.disabled=!fw.opened||ui.serialBusy||ui.serialScan||ui.pulseBusy);$('clear').disabled=!!device||!!port||ui.bleBusy||ui.serialBusy||ui.uploadBusy||ui.pulseBusy;$('upload').disabled=ui.pulseBusy||ui.uploadBusy||ui.bleBusy||ui.serialBusy||ui.serialScan||!$('uploadConsent').checked;$('blePulse').disabled=ui.pulseBusy||ui.bleBusy||!canBlePulse();$('serialPulse').disabled=ui.pulseBusy||ui.serialBusy||ui.serialScan||!fw.opened||!fw.testCap||!fw.testSlots?.some(s=>s.eligible&&String(s.index)===$('pulseSlot').value);$('pulseSlot').disabled=!fw.opened||!fw.testCap||ui.pulseBusy||ui.serialBusy||ui.serialScan;text('blePulseHint',canBlePulse()?'已验证 UART 亮度回读，可主动测试当前点亮的灯具。':'仅明确声明 PavoTube II 6C 且实测 UART 亮度回读成功时开放；Mesh 灯具请使用已配对的 ESP32。')}
 function mode(m){ui.mode=m;for(const [key,el] of [['ble','bleTab'],['serial','serialTab']]){$(el).classList.toggle('active',key===m);$(el).setAttribute('aria-pressed',key===m?'true':'false');$(key+'Panel').hidden=key!==m}}
@@ -111,11 +111,11 @@ async function chooseBle(){
    }catch(e){entry.status=e?.name==='TimeoutError'?'timeout':'unavailable';if(entry.status==='timeout'){entry.elapsedMs=performance.now()-serviceStart;ble.services.push(entry);showServices();log('一次服务读取超时，停止继续探测',true);break}}
    entry.elapsedMs=performance.now()-serviceStart;ble.services.push(entry);showServices();
   }
-  if(device===picked && server?.connected){step('stepDiscover','done');pill('bleStatus','深度诊断中','warn');await deepProbe(picked,discovered,declared);if(device===picked && server?.connected){pill('bleStatus','已连接','green');log('深度诊断结束；未更改灯具设置')}}
+  if(device===picked && server?.connected){step('stepDiscover','done');pill('bleStatus','深度诊断中','warn');await deepProbe(picked,discovered);if(device===picked && server?.connected){pill('bleStatus','已连接','green');log('深度诊断结束；未更改灯具设置')}}
  }catch(e){ble.error=errorKind(e);ble.connected=false;pill('bleStatus',ble.error==='NotFoundError'?'未选择设备':'连接未完成','error');log(ble.error==='NotFoundError'?'设备选择已取消或未发现设备':'连接错误：'+ble.error,true);if(device?.gatt?.connected)device.gatt.disconnect()}
  finally{ui.bleBusy=false;buttons()}
 }
-async function deepProbe(picked,discovered,declared){
+async function deepProbe(picked,discovered){
  const summary=[];await readDeviceInformation(picked,discovered.get(SERVICES[4].id));if(device!==picked||!server?.connected)return;let started=performance.now();
  const battery=discovered.get(SERVICES[5].id);
  if(battery){try{const c=await timed(battery.getCharacteristic(0x2a19),2000);if(!c.properties.read)throw Error('not readable');const v=await timed(c.readValue(),2000);const value=v.byteLength===1?v.getUint8(0):-1;if(value<0||value>100)throw Error('invalid value');ble.probes.push({kind:'battery',status:'ok',value,elapsedMs:performance.now()-started});summary.push('电量 '+value+'%')}catch(e){ble.probes.push({kind:'battery',status:e.name==='TimeoutError'?'timeout':'unavailable',elapsedMs:performance.now()-started});summary.push('电量未取得')}}
@@ -123,7 +123,7 @@ async function deepProbe(picked,discovered,declared){
  const uart=discovered.get(SERVICES[2].id);
  // Do not send experimental private commands to an arbitrary USR-IOT peripheral.
  // Exactly one documented Nanlite model must be explicitly declared by the tester.
- const opted=declared.brand==='Nanlite 南光'&&declared.model==='PavoTube II 6C';
+ const opted=allowsUartProbe(ble);
  if(uart&&opted&&device===picked&&server?.connected){
   const sequence=crypto.getRandomValues(new Uint8Array(1))[0];started=performance.now();let rx,listener,count=0,sent=false;
   try{
@@ -163,8 +163,12 @@ async function pulseBle(){
   if(tx.properties.writeWithoutResponse&&typeof tx.writeValueWithoutResponse==='function')return timed(tx.writeValueWithoutResponse(frame),1200);
   throw Error('write unavailable');
  };
+ let sequence=crypto.getRandomValues(new Uint8Array(1))[0];
+ const nextSequence=()=>sequence++ & 255;
+ let buffer=[];
  const read=async ()=>{
-  const seq=crypto.getRandomValues(new Uint8Array(1))[0];expectedSeq=seq;
+  buffer=[];
+  const seq=nextSequence();expectedSeq=seq;
   const response=new Promise(resolve=>{resolveRead=resolve});
   try{await send(uartReadBrightness(seq));return (await timed(response,1500)).brightness_pct}
   finally{expectedSeq=null;resolveRead=null}
@@ -173,21 +177,25 @@ async function pulseBle(){
   const uart=await timed(server.getPrimaryService(SERVICES[2].id),1800);
   rx=await timed(uart.getCharacteristic('0003cdd1-0000-1000-8000-00805f9b0131'),1800);tx=await timed(uart.getCharacteristic('0003cdd2-0000-1000-8000-00805f9b0131'),1800);
   if(!(rx.properties.notify||rx.properties.indicate)||!(tx.properties.write||tx.properties.writeWithoutResponse))throw Error('UART unavailable');
-  let buffer=[];
   listener=e=>{const v=e.target.value;if(!v||expectedSeq===null)return;buffer.push(...new Uint8Array(v.buffer,v.byteOffset,v.byteLength));if(buffer.length>128)buffer=buffer.slice(-64);
    while(buffer.length>=17){if(buffer[0]!==250||buffer[1]!==85){buffer.shift();continue}const frame=buffer.splice(0,17);const decoded=validateBrightnessResponse(frame,expectedSeq);if(decoded){resolveRead?.(decoded);break}}};
   rx.addEventListener('characteristicvaluechanged',listener);await timed(rx.startNotifications(),1800);
   original=await read();reduced=dimLevel(original);if(reduced===null)throw Error('light not eligible');
   attempted=true;status='send_failed';
-  await send(uartWriteBrightness(crypto.getRandomValues(new Uint8Array(1))[0],reduced));
+  await send(uartWriteBrightness(nextSequence(),reduced));
   status='unconfirmed';
   await sleep(700);
-  try{dimVerified=(await read())===reduced}catch{}
+  try{
+   const observed=await read();
+   dimVerified=observed===reduced;
+   // A third value (including zero) may be a manual change. Do not undo it.
+   if(!dimVerified&&observed!==original)status='state_changed';
+  }catch{}
  }catch(e){if(attempted)log('UART 降亮度未完全确认',true)}
  finally{
-  if(attempted){
-   // Always attempt to restore, even after a failed/ambiguous dim write.
-   for(let i=0;i<2&&!restoreSent&&linked();i++)try{await send(uartWriteBrightness(crypto.getRandomValues(new Uint8Array(1))[0],original));restoreSent=true}catch{}
+  if(attempted&&status!=='state_changed'){
+   // An ambiguous write can still have reached the fixture.
+   for(let i=0;i<2&&!restoreSent&&linked();i++)try{await send(uartWriteBrightness(nextSequence(),original));restoreSent=true}catch{}
    if(restoreSent&&linked())try{restoreVerified=(await read())===original}catch{}
    status=!restoreSent?'restore_failed':dimVerified&&restoreVerified?'verified':status==='send_failed'?'send_failed':'unconfirmed';
   }
@@ -214,7 +222,10 @@ function handleSerial(line){const event=parseFirmwareLine(line.replace(/\r$/,'')
  case 'test-cap':fw.testCap=true;fw.testSlots=[];renderTestSlots();break;
  case 'test-slot':fw.testSlots=fw.testSlots.filter(s=>s.index!==event.value.index);fw.testSlots.push(event.value);renderTestSlots();break;
  case 'test-list-end':renderTestSlots();break;
- case 'test-result':setPulseResult('serial',event.value);break;
+ case 'test-result':
+  if(fw.pendingSlot!==event.value.slot||fw.controlTest)return;
+  setPulseResult('serial',event.value);
+  break;
  case 'state':fw.state=event.value;log('收到真实固件 STATE');break;
  case 'mesh':fw.mesh=event.value;log('收到真实固件 MESH STATUS');break;
  case 'count':fw.count=event.value;fw.devices=[];log('固件返回扫描数量：'+event.value);break;
@@ -225,7 +236,12 @@ function handleSerial(line){const event=parseFirmwareLine(line.replace(/\r$/,'')
  renderFw();buttons()
 }
 async function readLoop(current){const decoder=new TextDecoder();try{while(current===port&&reader){const {value,done}=await reader.read();if(done)break;serialBuffer+=decoder.decode(value,{stream:true});const lines=serialBuffer.split('\n');serialBuffer=lines.pop();if(serialBuffer.length>8192)serialBuffer='';for(const line of lines)handleSerial(line)}}catch(e){if(!serialClosing){log('串口读取异常：'+errorKind(e),true);pill('serialStatus','通信异常','error')}}finally{fw.opened=false;if(!serialClosing&&current===port){pill('serialStatus','串口读取结束','warn');buttons()}}}
-async function sendSerial(command,explicitPulse=false){if(!COMMANDS.includes(command)&&!(explicitPulse&&/^MESH TEST PULSE [0-9]$/.test(command)))throw new Error('Disallowed command');if(!writer)throw new Error('Port unavailable');const atMs=performance.now();try{await writer.write(new TextEncoder().encode(command+'\n'));if(COMMANDS.includes(command))fw.events.push({command,status:'sent',atMs});log('发送 '+command)}catch(e){if(COMMANDS.includes(command))fw.events.push({command,status:'error',atMs});throw e}}
+function recordCommand(command,status,atMs){
+ if(!COMMANDS.includes(command))return;
+ fw.events.push({command,status,atMs});
+ if(fw.events.length>30)fw.events.shift();
+}
+async function sendSerial(command,explicitPulse=false){if(!COMMANDS.includes(command)&&!(explicitPulse&&/^MESH TEST PULSE [0-9]$/.test(command)))throw new Error('Disallowed command');if(!writer)throw new Error('Port unavailable');const atMs=performance.now();try{await writer.write(new TextEncoder().encode(command+'\n'));recordCommand(command,'sent',atMs);log('发送 '+command)}catch(e){recordCommand(command,'error',atMs);throw e}}
 async function closeSerial(){if(!port||serialClosing)return;serialClosing=true;scanGeneration++;buttons();const current=port;try{if(writer&&(fw.scanning||ui.serialScan)){try{await sendSerial('MESH SCAN OFF')}catch{}}if(reader)await reader.cancel().catch(()=>{});if(readTask)await readTask.catch(()=>{});if(reader)reader.releaseLock();if(writer)writer.releaseLock();try{await current.close()}catch{}}finally{port=null;reader=null;writer=null;readTask=null;fw.opened=false;fw.scanning=false;ui.serialScan=false;ui.serialBusy=false;serialClosing=false;serialBuffer='';pill('serialStatus','已断开','warn');pill('scanStatus','扫描已停止');log('USB 串口已关闭');buttons()}}
 async function openSerial(){
  if(!environment.serial||port||ui.serialBusy||ui.pulseBusy)return;ui.serialBusy=true;buttons();clearFw();pill('serialStatus','选择开发板','warn');
@@ -244,14 +260,14 @@ async function scanSerial(){if(!fw.opened||ui.serialBusy||ui.serialScan)return;c
 async function pulseSerial(){
  const slot=fw.testSlots?.find(s=>s.eligible&&String(s.index)===$('pulseSlot').value);
  if(!fw.opened||!fw.testCap||!slot||ui.pulseBusy||ui.serialScan||ui.serialBusy)return;
- ui.pulseBusy=true;buttons();fw.controlTest=null;$('serialVisual').hidden=true;$('serialPulseResult').hidden=false;text('serialPulseResult','正在等待固件完成单次亮度变化与恢复…');
+ ui.pulseBusy=true;buttons();fw.pendingSlot=slot.index;fw.controlTest=null;$('serialVisual').hidden=true;$('serialPulseResult').hidden=false;text('serialPulseResult','正在等待固件完成单次亮度变化与恢复…');
  try{
   await sendSerial('MESH TEST PULSE '+slot.index,true);
   const deadline=performance.now()+8000;
   while(!fw.controlTest&&fw.opened&&performance.now()<deadline)await sleep(100);
   if(!fw.controlTest)setPulseResult('serial',{slot:slot.index,status:'timeout',restoreSent:false});
  }catch(e){if(!fw.controlTest)setPulseResult('serial',{slot:slot.index,status:'send_failed',restoreSent:false})}
- finally{ui.pulseBusy=false;if(fw.opened)try{await oneCommand('MESH TEST LIST')}catch{}buttons()}
+ finally{fw.pendingSlot=null;ui.pulseBusy=false;if(fw.opened)await oneCommand('MESH TEST LIST');buttons()}
 }
 function getReport(){return makeReport({ble,firmware:fw,brand:$('brand').value,series:$('series').value,fixtureModel:$('fixtureModel').value,model:$('model').value,notes:$('notes').value,firmwareLabel:$('firmwareLabel').value,environment})}
 async function uploadReport(){

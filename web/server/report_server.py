@@ -18,10 +18,10 @@ DB = Path(os.environ.get("BLE_REPORT_DB", "/var/lib/blecontrol/reports.sqlite3")
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 HEX = re.compile(r"^[0-9a-f]+$", re.I)
 PRIVATE = [
-    (re.compile(r"\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b", re.I), "[address redacted]"),
-    (re.compile(r"\b[0-9a-f]{32,}\b", re.I), "[hex redacted]"),
-    (re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b"), "[email redacted]"),
-    (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "[IP redacted]"),
+    (re.compile(r"(?<![0-9a-f])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![0-9a-f])", re.I), "[address redacted]"),
+    (re.compile(r"[0-9a-f]{32,}", re.I), "[hex redacted]"),
+    (re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", re.ASCII), "[email redacted]"),
+    (re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)"), "[IP redacted]"),
     (re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"), "[phone redacted]"),
 ]
 def field_text(value, maximum=64):
