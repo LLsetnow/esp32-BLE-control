@@ -6,7 +6,7 @@
 #include <strings.h>
 #include "board_config.h"
 #include "display_lvgl.h"
-#include "fixture_model.h"
+#include "fixture_state.h"
 #include "gt911_touch.h"
 #include "ui_console.h"
 
@@ -98,7 +98,11 @@ static void handle_snap(void) {
         return;
     }
 
-    if (!display_lvgl_capture_fb(cap, 1500)) {
+    fixture_view_t view;
+    bool locked = display_lvgl_lock(1500);
+    bool captured = locked && display_lvgl_capture_fb(cap, 1500) && fixture_state_selected(&view);
+    if (locked) display_lvgl_unlock();
+    if (!captured) {
         heap_caps_free(cap);
         s_snap_active = false;
         const char *err = "ERR:CAPTURE_TIMEOUT\n";
@@ -125,10 +129,10 @@ static void handle_snap(void) {
     memcpy(hdr.magic, "LIGHTFB1", 8);
     hdr.width = LCD_H_RES;
     hdr.height = LCD_V_RES;
-    hdr.active_tab = (uint8_t)g_console.active_tab;
-    hdr.selected_id = g_console.selected_fixture_id;
-    hdr.blackout = g_console.blackout ? 1 : 0;
-    hdr.master_dimmer = g_console.master_dimmer;
+    hdr.active_tab = (uint8_t)view.active_tab;
+    hdr.selected_id = view.selected_fixture_id;
+    hdr.blackout = view.blackout ? 1 : 0;
+    hdr.master_dimmer = view.master_dimmer;
     hdr.payload_bytes = LCD_FRAME_BYTES;
     hdr.crc32 = crc;
 
@@ -152,28 +156,45 @@ static const char *slot_transport(uint8_t slot) {
     }
 }
 
+static bool lock_console(void) {
+    if (display_lvgl_lock(500)) return true;
+    debug_reply("ERR:CONSOLE_BUSY\n");
+    return false;
+}
+
 static void handle_state(void) {
     const display_stats_t display = display_lvgl_get_stats();
     size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     size_t free_sram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const fixture_t *sel = &g_console.fixtures[g_console.selected_fixture_id];
-    const amaran_profile_t *profile = fixture_profile(sel);
+    fixture_view_t view;
+    if (!lock_console()) return;
+    if (!fixture_state_selected(&view)) {
+        display_lvgl_unlock();
+        debug_reply("ERR:BAD_ID\n");
+        return;
+    }
+    const fixture_t *sel = &view.fixture;
+    const amaran_profile_t *profile = &view.profile;
+    bool manual = fixture_uses_nanlite(sel) ? amaran_mesh_nanlite_manual(sel->id) :
+                  amaran_mesh_model_override(sel->id) != AMARAN_UNKNOWN;
+    const char *transport = slot_transport(sel->id);
+    display_lvgl_unlock();
     debug_reply(
         "STATE {\"tab\":%d,\"sel\":%u,\"blackout\":%d,\"master\":%u,\"bright\":%u,"
         "\"t_ms\":%lu,\"frames\":%lu,\"flips\":%lu,\"reads\":%lu,\"timeouts\":%lu,"
         "\"scene\":%d,\"vsync\":%lu,\"psram_kb\":%u,\"sram_kb\":%u,"
         "\"sel_on\":%d,\"gd_power_source\":%d,\"sel_mode\":%d,\"sel_int\":%u,\"sel_cct\":%u,\"sel_gm\":%d,"
         "\"sel_hue\":%u,\"sel_sat\":%u,\"sel_fx\":%u,\"sel_pwr_idx\":%u,"
-        "\"model\":\"%s\",\"manual\":%d,\"min_k\":%u,\"max_k\":%u,\"transport\":\"%s\"}\n",
-        (int)g_console.active_tab,
-        g_console.selected_fixture_id,
-        g_console.blackout ? 1 : 0,
-        g_console.master_dimmer,
-        g_console.brightness,
+        "\"model\":\"%s\",\"manual\":%d,\"min_k\":%u,\"max_k\":%u,\"transport\":\"%s\",\"feedback_drops\":%lu}\n",
+        (int)view.active_tab,
+        view.selected_fixture_id,
+        view.blackout ? 1 : 0,
+        view.master_dimmer,
+        view.brightness,
         (unsigned long)(esp_timer_get_time() / 1000),
         (unsigned long)display.frames, (unsigned long)display.flips,
         (unsigned long)display.reads, (unsigned long)display.timeouts,
-        (int)g_console.active_scene_id,
+        (int)view.active_scene_id,
         (unsigned long)display.vsync,
         (unsigned)(free_psram / 1024),
         (unsigned)(free_sram / 1024),
@@ -185,9 +206,8 @@ static void handle_state(void) {
         sel->hue,
         sel->sat,
         sel->fx,
-        sel->power_idx, profile->name, fixture_uses_nanlite(sel) ? amaran_mesh_nanlite_manual(sel->id) :
-            amaran_mesh_model_override(sel->id) != AMARAN_UNKNOWN,
-        profile->min_k, profile->max_k, slot_transport(sel->id)
+        sel->power_idx, profile->name, manual, profile->min_k, profile->max_k, transport,
+        (unsigned long)view.feedback_drops
     );
 }
 
@@ -206,16 +226,19 @@ static void handle_mesh_cmd(const char *arg) {
     if (strcmp(arg, "STATUS") == 0) {
         amaran_mesh_stats_t st;
         amaran_mesh_get_stats(&st);
-        uint32_t online = console_model_fixture_list().online_mask;
-        const amaran_mesh_cfg_t *cfg = amaran_mesh_get_cfg();
+        fixture_overview_t overview;
+        if (!fixture_state_overview(&overview)) {
+            debug_reply("ERR:CONSOLE_BUSY\n");
+            return;
+        }
         char slots_json[512];
         size_t pos = 0;
         for (int i = 0; i < AMARAN_SLOT_COUNT && pos < sizeof(slots_json); i++) {
             int w = snprintf(slots_json + pos, sizeof(slots_json) - pos,
                              "%s{\"addr\":\"0x%04X\",\"on\":%u,\"rssi\":%d}",
                              i > 0 ? "," : "",
-                             cfg->slot_addr[i], (unsigned)((online >> i) & 1u),
-                             g_console.fixtures[i].rssi);
+                             overview.address[i], (unsigned)((overview.online_mask >> i) & 1u),
+                             overview.rssi[i]);
             if (w <= 0) break;
             pos += (size_t)w < sizeof(slots_json) - pos ? (size_t)w : sizeof(slots_json) - pos - 1;
         }
@@ -226,16 +249,21 @@ static void handle_mesh_cmd(const char *arg) {
             st.local_prov ? 1 : 0, st.scanning ? 1 : 0,
             st.node_addr, (unsigned long)st.iv_index,
             (unsigned long)st.tx_count, (unsigned long)st.tx_err_count, (unsigned long)st.rx_snoop_count,
-            console_model_get_paired_count(), slots_json);
+            overview.paired_count, slots_json);
         return;
     }
 
     if (strcmp(arg, "TEST LIST") == 0) {
         debug_reply("TEST_CAP 1\n");
         for (unsigned i = 0; i < FIXTURE_COUNT; ++i) {
-            const fixture_t *f = &g_console.fixtures[i];
+            fixture_view_t view;
+            if (!fixture_state_read(i, &view)) {
+                debug_reply("ERR:CONSOLE_BUSY\n");
+                return;
+            }
+            const fixture_t *f = &view.fixture;
             if (!f->paired) continue;
-            const amaran_profile_t *p = fixture_profile(f);
+            const amaran_profile_t *p = &view.profile;
             debug_reply("TEST_SLOT %u eligible=%d level=%u model=%s transport=%s\n",
                         i, ble_driver_can_test_pulse(i), f->intensity,
                         p && p->name[0] ? p->name : "-", slot_transport(i));
@@ -259,11 +287,20 @@ static void handle_mesh_cmd(const char *arg) {
     if (strcmp(arg, "SLOTS") == 0) {
         const amaran_mesh_cfg_t *cfg = amaran_mesh_get_cfg();
         for (int i = 0; i < AMARAN_SLOT_COUNT; ++i) {
-            if (!cfg->slot_paired[i]) continue;
-            const uint8_t *mac = cfg->slot_mac[i];
+            fixture_view_t view;
+            if (!lock_console()) return;
+            bool paired = fixture_state_read(i, &view) && view.fixture.paired;
+            uint8_t mac[6];
+            char name[sizeof(cfg->slot_name[i])];
+            memcpy(mac, cfg->slot_mac[i], sizeof(mac));
+            memcpy(name, cfg->slot_name[i], sizeof(name));
+            name[sizeof(name)-1] = 0;
+            const char *transport = slot_transport(i);
+            display_lvgl_unlock();
+            if (!paired) continue;
             debug_reply("SLOT %d %02X:%02X:%02X:%02X:%02X:%02X addr=0x%04X model=%s name=%s transport=%s\n",
-                        i, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], cfg->slot_addr[i],
-                        fixture_profile(&g_console.fixtures[i])->name, cfg->slot_name[i], slot_transport(i));
+                        i, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], view.fixture.mesh_addr,
+                        view.profile.name, name, transport);
         }
         return;
     }
@@ -369,13 +406,18 @@ static void handle_mesh_cmd(const char *arg) {
             debug_reply("ERR:BAD_MESH_ADDR\n");
             return;
         }
+        if (!lock_console()) return;
         esp_err_t err = amaran_mesh_set_slot((uint8_t)slot, (uint16_t)addr, n >= 3 ? name_str : NULL);
         if (err == ESP_OK) {
             console_model_sync_amaran_cfg();
             ui_console_notify_remote_state();
+            fixture_view_t view;
+            bool ready = fixture_state_read(slot, &view);
+            display_lvgl_unlock();
             debug_reply("OK:MESH_LIGHT slot=%d addr=0x%04X name=%s\n",
-                        slot, (unsigned)addr, g_console.fixtures[slot].name);
+                        slot, (unsigned)addr, ready ? view.fixture.name : "");
         } else {
+            display_lvgl_unlock();
             debug_reply("ERR:MESH_LIGHT:%s\n", esp_err_to_name(err));
         }
         return;
@@ -389,12 +431,15 @@ static void handle_mesh_cmd(const char *arg) {
             return;
         }
         const nanlite_model_t *m = !strcasecmp(name, "generic") ? nanlite_model_by_id(0) : nanlite_identify(name);
+        if (!lock_console()) return;
         if (!m || amaran_mesh_set_nanlite_model(slot, m->id) != ESP_OK) {
+            display_lvgl_unlock();
             debug_reply("ERR:BAD_NANLITE_MODEL\n");
             return;
         }
         console_model_sync_amaran_cfg();
         ui_console_notify_remote_state();
+        display_lvgl_unlock();
         debug_reply("OK:NANLITE_MODEL slot=%d model=%u\n", slot, (unsigned)m->id);
         return;
     }
@@ -442,14 +487,19 @@ static void handle_mesh_cmd(const char *arg) {
             return;
         }
         uint8_t mid = nm ? (uint8_t)nm->id : NANLITE_MODEL_UNKNOWN;
+        if (!lock_console()) return;
         esp_err_t err = amaran_mesh_set_nanlite_slot((uint8_t)slot, tr, mid, uaddr, mac, 0, NULL);
         if (err == ESP_OK) {
             console_model_sync_amaran_cfg();
             ui_console_notify_remote_state();
+            fixture_view_t view;
+            bool ready = fixture_state_read(slot, &view);
+            display_lvgl_unlock();
             debug_reply("OK:MESH_NANLITE slot=%d tr=%s model=%u name=%s\n",
                         slot, tr == NANLITE_TRANSPORT_UART ? "uart" : "mesh",
-                        mid, g_console.fixtures[slot].name);
+                        mid, ready ? view.fixture.name : "");
         } else {
+            display_lvgl_unlock();
             debug_reply("ERR:MESH_NANLITE:%s\n", esp_err_to_name(err));
         }
         return;
@@ -467,13 +517,11 @@ static void handle_mesh_cmd(const char *arg) {
     }
 
     if (strcmp(arg, "CLEAR") == 0) {
+        if (!lock_console()) return;
         amaran_mesh_clear_keys();
-        for (int i = 0; i < AMARAN_SLOT_COUNT; i++) {
-            g_console.fixtures[i].connected = false;
-            g_console.fixtures[i].last_seen_ms = 0;
-            g_console.fixtures[i].rssi = 0;
-        }
+        console_model_sync_amaran_cfg();
         ui_console_notify_remote_state();
+        display_lvgl_unlock();
         debug_reply("OK:MESH_CLEAR\n");
         return;
     }
@@ -506,10 +554,9 @@ static void process_command(const char *line) {
         else if (strcmp(arg, "mixer") == 0 || strcmp(arg, "1") == 0) tab = TAB_MIXER;
         else if (strcmp(arg, "scenes") == 0 || strcmp(arg, "2") == 0) tab = TAB_SCENES;
         else if (strcmp(arg, "settings") == 0 || strcmp(arg, "3") == 0) tab = TAB_SETTINGS;
-        if (display_lvgl_lock(500)) {
-            ui_console_switch_tab(tab);
-            display_lvgl_unlock();
-        }
+        if (!lock_console()) return;
+        ui_console_switch_tab(tab);
+        display_lvgl_unlock();
         debug_reply("OK:TAB=%d\n", (int)tab);
         return;
     }
@@ -517,10 +564,9 @@ static void process_command(const char *line) {
     if (strncmp(line, "SELECT ", 7) == 0) {
         int id = atoi(line + 7);
         if (id >= 0 && id < FIXTURE_COUNT) {
-            if (display_lvgl_lock(500)) {
-                ui_console_select_fixture((uint8_t)id);
-                display_lvgl_unlock();
-            }
+            if (!lock_console()) return;
+            ui_console_select_fixture((uint8_t)id);
+            display_lvgl_unlock();
             debug_reply("OK:SELECT=%d\n", id);
         } else {
             debug_reply("ERR:BAD_ID\n");
@@ -529,12 +575,11 @@ static void process_command(const char *line) {
     }
 
     if (strcmp(line, "RESET") == 0) {
-        if (display_lvgl_lock(500)) {
-            console_model_reset_defaults();
-            console_model_sync_amaran_cfg();
-            ui_console_refresh_all();
-            display_lvgl_unlock();
-        }
+        if (!lock_console()) return;
+        console_model_reset_defaults();
+        console_model_sync_amaran_cfg();
+        ui_console_refresh_all();
+        display_lvgl_unlock();
         debug_reply("OK:RESET\n");
         return;
     }

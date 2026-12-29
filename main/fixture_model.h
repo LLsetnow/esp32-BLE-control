@@ -204,7 +204,11 @@ extern const gel_swatch_t k_gel_swatches[GEL_COUNT];
 amaran_gm_scale_t fixture_gm_scale(const fixture_t *f);
 void fixture_limit_color(fixture_t *f);
 
-extern console_state_t g_console;
+static inline uint8_t fixture_scaled_intensity(const fixture_t *f, uint8_t master) {
+    if (!f) return 0;
+    if (f->type == FIXTURE_TYPE_FLASH) return f->power_idx;
+    return (uint8_t)((f->intensity * master + 50) / 100);
+}
 
 void console_model_init(void);
 void console_model_reset_defaults(void);
