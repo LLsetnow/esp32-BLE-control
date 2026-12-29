@@ -1,4 +1,5 @@
 #include "scene_fade.h"
+#include "fixture_fx.h"
 #include "fixture_internal.h"
 #include "ui_text.h"
 #include "amaran_mesh.h"
@@ -40,12 +41,12 @@ const ad200_step_t k_ad200_steps[AD200_STEP_COUNT] = {
 };
 
 const fx_item_t k_fx_list[FX_COUNT] = {
-    {"闪电",   "LTG"},
-    {"电视",   "TV"},
-    {"坏灯泡", "BLB"},
-    {"警车",   "COP"},
-    {"火焰",   "FIR"},
-    {"呼吸",   "PLS"},
+    [FX_LIGHTNING] = {"闪电",   "LTG"},
+    [FX_TV] = {"电视",   "TV"},
+    [FX_BULB] = {"坏灯泡", "BLB"},
+    [FX_POLICE] = {"警车",   "COP"},
+    [FX_FIRE] = {"火焰",   "FIR"},
+    [FX_BREATHE] = {"呼吸",   "PLS"},
 };
 
 const gel_swatch_t k_gel_swatches[GEL_COUNT] = {
@@ -91,7 +92,9 @@ amaran_gm_scale_t fixture_gm_scale(const fixture_t *f) {
 
 void fixture_limit_color(fixture_t *f) {
     if (f->type == FIXTURE_TYPE_FLASH) return;
-    if ((f->proto == PROTO_GODOX_MESH || fixture_uses_nanlite(f)) && f->mode == LIGHT_MODE_FX) {
+    if (f->fx >= FX_COUNT) f->fx = FX_BREATHE;
+    if (f->fx_speed < 1 || f->fx_speed > 10) f->fx_speed = 5;
+    if (f->proto != PROTO_AMARAN_MESH && f->mode == LIGHT_MODE_FX) {
         f->mode = LIGHT_MODE_CCT;
     }
     f->cct = amaran_limit_cct(fixture_profile(f), f->cct);
@@ -577,6 +580,7 @@ void console_model_sync_amaran_cfg(void) {
         if (changed && (is_paired || f->paired)) {
             scene_fade_cancel();
             fixture_state_invalidate(i);
+            if (f->mode == LIGHT_MODE_FX) f->mode = LIGHT_MODE_CCT;
         }
         if (!is_paired || changed) {
             f->godox_kind = kind;

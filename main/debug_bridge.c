@@ -187,7 +187,7 @@ static void handle_state(void) {
         "\"t_ms\":%lu,\"frames\":%lu,\"flips\":%lu,\"reads\":%lu,\"timeouts\":%lu,"
         "\"scene\":%d,\"vsync\":%lu,\"psram_kb\":%u,\"sram_kb\":%u,"
         "\"sel_on\":%d,\"gd_power_source\":%d,\"sel_mode\":%d,\"sel_int\":%u,\"sel_cct\":%u,\"sel_gm\":%d,"
-        "\"sel_hue\":%u,\"sel_sat\":%u,\"sel_fx\":%u,\"sel_pwr_idx\":%u,"
+        "\"sel_hue\":%u,\"sel_sat\":%u,\"sel_fx\":%u,\"sel_fx_speed\":%u,\"sel_fx_frames\":%lu,\"sel_pwr_idx\":%u,"
         "\"model\":\"%s\",\"manual\":%d,\"min_k\":%u,\"max_k\":%u,\"transport\":\"%s\",\"feedback_drops\":%lu}\n",
         (int)view.active_tab,
         view.selected_fixture_id,
@@ -208,7 +208,7 @@ static void handle_state(void) {
         sel->gm,
         sel->hue,
         sel->sat,
-        sel->fx,
+        sel->fx, sel->fx_speed, (unsigned long)ble_driver_fx_frames(sel->id),
         sel->power_idx, profile->name, manual, profile->min_k, profile->max_k, transport,
         (unsigned long)view.feedback_drops
     );

@@ -9,7 +9,7 @@ compile() {
 }
 
 # All test executables use the same flags. Compile shared protocol sources once.
-for src in main/amaran_profile.c main/amaran_telink.c main/fixture_identity.c main/godox.c main/nanlite.c; do
+for src in main/amaran_profile.c main/amaran_telink.c main/fixture_fx.c main/fixture_identity.c main/godox.c main/nanlite.c; do
     compile -c "$src" -o "$out/$(basename "$src" .c).o"
 done
 count=0

@@ -178,7 +178,13 @@ static void apply_mesh(const feedback_t *event) {
     bool nanlite_mesh = f->proto == PROTO_NANLITE_MESH;
     bool staged = godox && !f->on && s_godox_staged_addr[idx] == src_addr;
     if (!g_console.blackout && !st->presence_only && !staged && can_merge_feedback(idx, t)) {
-        if (nanlite_mesh) {
+        // A locally generated effect is reported by the lamp as ordinary CCT
+        // or HSI. Keep the base settings, but honor a physical power-off.
+        bool local_fx = f->proto == PROTO_AMARAN_MESH && f->mode == LIGHT_MODE_FX &&
+                        f->on && fixture_is_online_at(&before, t);
+        if (local_fx) {
+            f->on = st->on;
+        } else if (nanlite_mesh) {
             merge_nanlite(f, st, st->command_type);
         } else {
             // A0 carries brightness and temperature only, not the power flag.
@@ -199,7 +205,7 @@ static void apply_mesh(const feedback_t *event) {
                 f->gm = fixture_gm_scale(f) == GM_NONE ? 0 : (int8_t)(godox ? st->gm : st->gm * 10);
             }
         }
-        if (g_console.master_dimmer == 100 &&
+        if (!local_fx && g_console.master_dimmer == 100 &&
             (!nanlite_mesh || st->command_type == NANLITE_OPT_BRIGHTNESS || st->command_type == NANLITE_OPT_STATE)) {
             record_level(idx, f, t);
         }

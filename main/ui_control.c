@@ -1,4 +1,5 @@
 #include "ui_internal.h"
+#include "scene_fade.h"
 
 static bool s_selection_pending;
 static lv_obj_t *s_cards[FIXTURE_COUNT];
@@ -123,6 +124,22 @@ static void on_fixture_pwr_click(lv_event_t *e) {
     ui_render_control_page();
 }
 
+static void emit_panel_change(const fixture_t *f, const char *action) {
+    if (f->mode == LIGHT_MODE_FX) {
+        scene_fade_cancel();
+        if (!(console_model_fixture_list().online_mask & (1u << f->id))) {
+            ui_console_show_toast(UI_FX_OFFLINE);
+            return;
+        }
+        if (g_console.blackout || !f->on) {
+            ui_console_show_toast(g_console.blackout ? UI_FX_BLACKOUT : UI_FX_NEEDS_POWER);
+            return;
+        }
+        if (!fixture_get_effective_intensity(f)) ui_console_show_toast(UI_FX_ZERO);
+    }
+    ble_mock_emit_fixture(f, action, BLE_UPDATE_IMMEDIATE);
+}
+
 static void on_mode_click(lv_event_t *e) {
     light_mode_t mode = (light_mode_t)(uintptr_t)lv_event_get_user_data(e);
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
@@ -130,7 +147,7 @@ static void on_mode_click(lv_event_t *e) {
     const char *ms = (mode == LIGHT_MODE_CCT) ? "切换模式 -> CCT" :
                      (mode == LIGHT_MODE_HSI ? "切换模式 -> HSI" :
                      (mode == LIGHT_MODE_WHEEL ? "切换模式 -> 色轮" : "切换模式 -> FX"));
-    ble_mock_emit_fixture(f, ms, BLE_UPDATE_IMMEDIATE);
+    emit_panel_change(f, ms);
     sync_card_preview(f);
     render_control_panel();
 }
@@ -337,10 +354,11 @@ static void on_fx_click(lv_event_t *e) {
     uint8_t idx = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
     if (idx >= FX_COUNT) return;
     fixture_t *f = &g_console.fixtures[g_console.selected_fixture_id];
+    f->mode = LIGHT_MODE_FX;
     f->fx = idx;
     char act[32];
     snprintf(act, sizeof(act), "切换特效 -> %s", k_fx_list[idx].name);
-    ble_mock_emit_fixture(f, act, BLE_UPDATE_IMMEDIATE);
+    emit_panel_change(f, act);
     ui_render_control_page();
 }
 
@@ -1026,7 +1044,7 @@ static void populate_control_panel(lv_obj_t *panel) {
     static const char *mnames[4] = {"CCT", "HSI", "色轮", "FX"};
     for (int i = 0; i < 4; i++) {
         light_mode_t m = morder[i];
-        if ((sel->proto == PROTO_GODOX_MESH || fixture_uses_nanlite(sel)) && m == LIGHT_MODE_FX) continue;
+        if (sel->proto != PROTO_AMARAN_MESH && m == LIGHT_MODE_FX) continue;
         if (!supports_color && (m == LIGHT_MODE_HSI || m == LIGHT_MODE_WHEEL)) continue;
         bool act = (sel->mode == m);
         lv_obj_t *btn = lv_obj_create(mg);

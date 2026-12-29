@@ -1,6 +1,7 @@
 #include "scene_fade.h"
 #include "ble_mock_driver.h"
 #include "fixture_pulse.h"
+#include "fixture_fx.h"
 #include "amaran_mesh.h"
 #include "nanlite.h"
 #include "nanlite_gatt.h"
@@ -135,6 +136,72 @@ static void send_godox_settings(const fixture_t *f, uint8_t level) {
         amaran_mesh_send_cct(f->mesh_addr, f->cct, level, f->gm);
 }
 
+// Playback is owned by the BLE dispatcher. A periodic tick never enqueues
+// another command, so a slow radio cannot build up stale FX frames.
+typedef struct {
+    uint16_t addr;
+    uint8_t effect;
+    int64_t start_ms, due_ms;
+    bool sent;
+    uint8_t last[10];
+} fx_player_t;
+
+static fx_player_t s_fx[FIXTURE_COUNT];
+static _Atomic uint32_t s_fx_frames[FIXTURE_COUNT];
+
+uint32_t ble_driver_fx_frames(uint8_t slot) {
+    return slot < FIXTURE_COUNT ? s_fx_frames[slot] : 0;
+}
+
+static void arm_fx(const fixture_t *f) {
+    fx_player_t *p = &s_fx[f->id];
+    if (p->addr != f->mesh_addr || p->effect != f->fx) {
+        *p = (fx_player_t){.addr = f->mesh_addr, .effect = f->fx, .start_ms = now_ms()};
+    }
+    p->due_ms = 0;
+}
+
+static void dispatch_fx(void) {
+    static int64_t next_send_ms;
+    static unsigned cursor;
+    int64_t now = now_ms();
+    if (now < next_send_ms) return;
+    for (unsigned n = 0; n < FIXTURE_COUNT; ++n) {
+        unsigned slot = cursor;
+        cursor = (cursor + 1) % FIXTURE_COUNT;
+        fx_player_t *p = &s_fx[slot];
+        if (!p->addr || now < p->due_ms) continue;
+        p->due_ms = now + 100;
+        fixture_view_t view;
+        if (!fixture_state_output(slot, &view)) return;
+        const fixture_t *f = &view.fixture;
+        now = now_ms();
+        uint8_t frame[10];
+        if (f->id != slot || p->addr != f->mesh_addr || p->effect != f->fx ||
+            view.blackout || !fixture_is_online_at(f, now) ||
+            !fixture_fx_sample(f, &view.profile, view.master_dimmer,
+                               (uint32_t)(now - p->start_ms), frame)) {
+            p->addr = 0;
+            continue;
+        }
+        if (p->sent && !memcmp(frame, p->last, sizeof(frame))) continue;
+        if (!amaran_mesh_is_ready()) return;
+        amaran_mesh_stats_t stats;
+        amaran_pair_status_t pair;
+        amaran_mesh_get_stats(&stats);
+        amaran_mesh_get_pair_status(&pair);
+        if (stats.scanning || amaran_pair_is_active(pair.state)) return;
+        // One packet per turn, round robin across active lamps.
+        next_send_ms = now + 40;
+        if (amaran_mesh_send_fx_frame(slot, p->addr, frame) == ESP_OK) {
+            memcpy(p->last, frame, sizeof(frame));
+            p->sent = true;
+            ++s_fx_frames[slot];
+        }
+        return;
+    }
+}
+
 static void send_mesh_fixture(const fixture_t *queued, const char *action, bool power) {
     if (!queued || queued->id >= FIXTURE_COUNT) return;
     fixture_view_t view;
@@ -148,6 +215,14 @@ static void send_mesh_fixture(const fixture_t *queued, const char *action, bool 
     bool live = amaran_mesh_is_ready() && f->paired && (f->mesh_addr >= 0x0002);
     esp_err_t err = ESP_ERR_INVALID_STATE;
 
+    if (f->proto == PROTO_AMARAN_MESH && f->mode == LIGHT_MODE_FX && f->on && !view.blackout) {
+        if (live) {
+            if (power) amaran_mesh_send_onoff(f->mesh_addr, true);
+            arm_fx(f);
+        }
+        return;
+    }
+    s_fx[f->id].addr = 0;
     if (f->proto == PROTO_NANLITE_MESH) {
         if (live) {
             if (!f->on || view.blackout) {
@@ -276,7 +351,9 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
                 vTaskDelay(pdMS_TO_TICKS(15));
             } else if (amaran_mesh_is_ready() && fixture_uses_mesh(f) && f->mesh_addr >= 0x0002) {
                 fixture_state_mark_edit(i);
-                if (f->proto == PROTO_GODOX_MESH)
+                if (f->proto == PROTO_AMARAN_MESH && f->mode == LIGHT_MODE_FX)
+                    arm_fx(f);
+                else if (f->proto == PROTO_GODOX_MESH)
                     send_godox_settings(f, fixture_scaled_intensity(f, view.master_dimmer));
                 else
                     amaran_mesh_send_brightness(f->mesh_addr, fixture_scaled_intensity(f, view.master_dimmer));
@@ -291,6 +368,7 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
         if (!fixture_state_selected(&view) || view.blackout != m->flag) break;
         fixture_state_mark_all();
         if (m->flag) {
+            memset(s_fx, 0, sizeof(s_fx));
             if (amaran_mesh_is_ready()) {
                 amaran_mesh_send_onoff(AMARAN_GROUP_ALL, false);
             }
@@ -315,7 +393,7 @@ static void dispatch_ble_msg(const ble_msg_t *m) {
                     send_nanlite_uart_fixture(f, "解除熄灯", true);
                     vTaskDelay(pdMS_TO_TICKS(25));
                 } else if (amaran_mesh_is_ready() && fixture_uses_mesh(f) && f->mesh_addr >= 0x0002) {
-                    if (f->proto == PROTO_GODOX_MESH || f->proto == PROTO_NANLITE_MESH)
+                    if (f->proto == PROTO_GODOX_MESH || f->proto == PROTO_NANLITE_MESH || f->mode == LIGHT_MODE_FX)
                         send_mesh_fixture(f, "场景同步", true);
                     else
                         amaran_mesh_send_onoff(f->mesh_addr, f->on);
@@ -414,6 +492,7 @@ static void ble_comm_task(void *arg) {
     for (;;) {
         if (xQueueReceive(s_queue, &msg, pdMS_TO_TICKS(15)) == pdTRUE) dispatch_ble_msg(&msg);
         dispatch_pending();
+        dispatch_fx();
     }
 }
 

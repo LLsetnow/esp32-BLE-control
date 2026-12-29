@@ -146,6 +146,7 @@ esp_err_t amaran_mesh_send_brightness(uint16_t dst, uint8_t pct);
 esp_err_t amaran_mesh_send_cct(uint16_t dst, uint16_t kelvin, uint8_t pct, int gm_neg100_pos100);
 esp_err_t amaran_mesh_send_hsi(uint16_t dst, uint16_t hue_deg, uint8_t sat_pct, uint8_t pct);
 esp_err_t amaran_mesh_send_version_req(uint16_t dst);
+esp_err_t amaran_mesh_send_fx_frame(uint8_t slot, uint16_t dst, uint8_t frame[10]);
 esp_err_t amaran_mesh_send_status_req(uint16_t dst);
 void amaran_mesh_poll_all(void);
 void amaran_mesh_schedule_refresh(void);
