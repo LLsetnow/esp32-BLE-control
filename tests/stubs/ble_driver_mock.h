@@ -1,10 +1,24 @@
 #pragma once
 #include <assert.h>
 
+static bool ui_locked, ui_busy;
+static bool display_lvgl_lock(uint32_t timeout) {
+    (void)timeout;
+    assert(!ui_locked);
+    if (ui_busy) return false;
+    ui_locked = true;
+    return true;
+}
+static void display_lvgl_unlock(void) {
+    assert(ui_locked);
+    ui_locked = false;
+}
+
 static int64_t clock_ms = 10000;
 static void (*on_delay)(int);
 static int64_t esp_timer_get_time(void) { return clock_ms * 1000; }
 static void vTaskDelay(int ms) {
+    assert(!ui_locked);
     clock_ms += ms;
     if (on_delay) on_delay(ms);
 }

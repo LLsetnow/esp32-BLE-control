@@ -6,6 +6,7 @@ idf_component_register(
         "ch422g_io.c"
         "gt911_touch.c"
         "fixture_model.c"
+        "fixture_state.c"
         "amaran_telink.c"
         "amaran_profile.c"
         "fixture_identity.c"

@@ -8,7 +8,7 @@
 
 #define NANLITE_GATT_MAX_LINKS 3
 
-typedef void (*nanlite_gatt_status_cb_t)(uint8_t slot, bool connected,
+typedef void (*nanlite_gatt_status_cb_t)(uint8_t slot, const uint8_t mac[6], bool connected,
                                          const amaran_status_t *st, uint8_t param);
 
 esp_err_t nanlite_gatt_init(nanlite_gatt_status_cb_t cb);

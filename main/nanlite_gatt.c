@@ -80,7 +80,7 @@ static void drop(link_t *l, bool close) {
     } else if (close) {
         esp_ble_gattc_close(s_if, l->conn); // connection zero is valid
     }
-    if (l->verified && current(l) && s_cb) s_cb(l->slot, false, NULL, 0);
+    if (l->verified && current(l) && s_cb) s_cb(l->slot, l->mac, false, NULL, 0);
     s_retry[l->slot] = now_ms() + RETRY_MS;
     *l = (link_t){0};
 }
@@ -127,7 +127,7 @@ static void notify(link_t *l, const uint8_t *data, size_t len) {
         if (!n || !nanlite_uart_decode_frame(frame, n, profile(l->slot), &st, &param)) continue;
         l->verified = true;
         l->last_reply = now_ms();
-        if (s_cb) s_cb(l->slot, true, &st, param);
+        if (s_cb) s_cb(l->slot, l->mac, true, &st, param);
     }
 }
 

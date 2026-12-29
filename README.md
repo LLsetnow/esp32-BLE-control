@@ -130,6 +130,13 @@
 | G/M | 1 档，150c 和 300c 显示为 0.1 |
 | 特效速度、闪光功率 | 1 档 |
 
+## 固件模块与并发约定
+
+- `ui_console.c` 管理页面切换、顶栏和刷新时机。控制、推子、场景、设置和扫描界面分别在 `ui_control.c`、`ui_mixer.c`、`ui_scenes.c`、`ui_settings.c` 和 `ui_scan.c`。页面负责清理自己的控件引用和定时器。通用组件、渐变和滚动逻辑集中在 `ui_widgets.c`、`ui_gradients.c` 和 `ui_scroll.c`。
+- `amaran_mesh.c` 负责初始化和轮询。扫描、配网、恢复、收包、发包和持久化分别由 `mesh_scan.c`、`mesh_pairing.c`、`mesh_restore.c`、`mesh_receive.c`、`mesh_send.c` 和 `mesh_storage.c` 处理。其他模块从 `amaran_mesh.h` 调用公开接口。
+- 启动后，只有持有 LVGL 锁的代码可以修改灯具模型。BLE 回调复制数据入队，界面每 20 ms 按顺序合并最多 32 条反馈。按收到回包时的时间判断本地编辑保护期。换绑会使旧回包失效，南光 UART 还会核对设备 MAC。队列满时淘汰最早的回包，串口 `STATE` 的 `feedback_drops` 统计本次启动以来的淘汰次数。
+- BLE 发送和 USB 诊断通过 `fixture_state.h` 获取副本。亮度、总控和熄灯状态在同一次加锁期间读取。释放锁后再发送指令、等待或写串口。跨延时发送前重新核对目标和状态。
+
 ## 本地检查
 
 在项目根目录执行 `tests/check.sh`，需要 C11 编译器、Python 3、Node.js 22 和 npm。该脚本覆盖固件主机测试、串口截图、网页诊断和报告接收服务。向 `staging` 或 `main` 提交 PR 时，GitHub Actions 还会运行带内存和未定义行为检查的主机测试。ESP-IDF 构建、[浏览器模拟测试](web/README.md)和实机验证需单独执行。

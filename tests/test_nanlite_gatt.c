@@ -12,8 +12,8 @@ nanlite_transport_t amaran_mesh_nanlite_transport(uint8_t slot) {
     return cfg.slot_paired[slot] ? NANLITE_TRANSPORT_UART : NANLITE_TRANSPORT_NONE;
 }
 
-static void report(uint8_t slot, bool connected, const amaran_status_t *st, uint8_t param) {
-    assert(!slot);
+static void report(uint8_t slot, const uint8_t mac[6], bool connected, const amaran_status_t *st, uint8_t param) {
+    assert(!slot && !memcmp(mac, cfg.slot_mac[slot], 6));
     if (connected) {
         assert(st && st->valid && st->intensity == 500 && param == 1);
         ++online;

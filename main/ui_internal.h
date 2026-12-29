@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui_console.h"
+#include "fixture_internal.h"
 #include "ui_fonts.h"
 #include "ui_text.h"
 #include "slider_steps.h"

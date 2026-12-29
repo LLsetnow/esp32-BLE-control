@@ -1,4 +1,5 @@
 #include "ui_internal.h"
+#include <stdatomic.h>
 
 // ============================================================================
 // Persistent Root & Header Widgets
@@ -16,7 +17,7 @@ static lv_obj_t *s_master_badge_lbl = NULL;
 static lv_obj_t *s_ble_dot = NULL;
 static lv_obj_t *s_ble_lbl = NULL;
 static lv_obj_t *s_blackout_btn = NULL;
-static volatile bool s_remote_dirty = false;
+static _Atomic bool s_remote_dirty = false;
 static lv_obj_t *s_blackout_lbl = NULL;
 static lv_obj_t *s_blackout_frame = NULL;
 static lv_obj_t *s_content = NULL;
@@ -231,6 +232,11 @@ void ui_render_screen(void) {
     lv_obj_invalidate(s_content);
 }
 
+static void feedback_timer_cb(lv_timer_t *timer) {
+    (void)timer;
+    fixture_state_drain();
+}
+
 static void remote_sync_timer_cb(lv_timer_t *t) {
     (void)t;
     static uint32_t last_online;
@@ -248,8 +254,7 @@ static void remote_sync_timer_cb(lv_timer_t *t) {
     lv_indev_t *touch = lv_indev_get_next(NULL);
     if (touch && lv_indev_get_state(touch) == LV_INDEV_STATE_PRESSED) return;
     if (ui_control_scrolling() || ui_mixer_scrolling() || ui_settings_scrolling()) return;
-    s_remote_dirty = false;
-    ui_render_screen();
+    if (atomic_exchange(&s_remote_dirty, false)) ui_render_screen();
 }
 
 void ui_console_notify_remote_state(void) {
@@ -483,6 +488,7 @@ void ui_console_init(void) {
 
     lv_display_add_event_cb(lv_obj_get_display(s_root), after_page_draw, LV_EVENT_REFR_READY, NULL);
     ui_render_screen();
+    lv_timer_create(feedback_timer_cb, 20, NULL);
     lv_timer_create(remote_sync_timer_cb, 250, NULL);
 }
 

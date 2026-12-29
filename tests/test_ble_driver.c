@@ -1,5 +1,6 @@
 #define BLE_DRIVER_TEST
 #include "../main/ble_mock_driver.c"
+#include "../main/fixture_state.c"
 
 console_state_t g_console;
 const ad200_step_t k_ad200_steps[AD200_STEP_COUNT] = {0};
@@ -8,6 +9,7 @@ static uint8_t last_level;
 static bool fail_restore;
 
 static esp_err_t record(uint8_t level) {
+    assert(!ui_locked && !s_feedback_lock && !s_slot_lock);
     ++sends;
     last_level = level;
     return fail_restore && sends == 2 ? ESP_ERR_INVALID_STATE : ESP_OK;
@@ -70,6 +72,7 @@ static void test_feedback(void) {
     g_console.master_dimmer = 50;
     amaran_status_t st = {.valid=true, .intensity=400, .on=true, .cct_kelvin=4500};
     ble_driver_on_amaran_status(2, -50, &st);
+    fixture_state_drain();
     assert(f->intensity == 80 && f->cct == 4500 && fixture_get_effective_intensity(f) == 40);
     g_console.master_dimmer = 100;
     g_console.blackout = true;
@@ -78,11 +81,68 @@ static void test_feedback(void) {
     st.cct_kelvin = 3200;
     clock_ms += 5000;
     ble_driver_on_amaran_status(2, -45, &st);
+    fixture_state_drain();
     assert(f->last_seen_ms == clock_ms && f->rssi == -45);
     assert(f->on && f->intensity == 80 && f->cct == 4500);
     g_console.blackout = false;
     ble_driver_on_amaran_status(2, -45, &st);
+    fixture_state_drain();
     assert(!f->on && f->intensity == 0 && f->cct == 3200);
+}
+
+static void test_buffered_feedback(void) {
+    fixture_t *f = setup(PROTO_AMARAN_MESH);
+    amaran_status_t st = {.valid=true, .intensity=400, .on=true, .cct_kelvin=4500};
+    int64_t received = clock_ms;
+    ui_locked = true; // Producers cannot wait for the UI, even when it is busy.
+    ble_driver_on_amaran_status(2, -50, &st);
+    st.intensity = 700;
+    assert(f->intensity == 80);
+    clock_ms += 100;
+    fixture_state_drain();
+    assert(f->intensity == 40 && f->last_seen_ms == received);
+    ui_locked = false;
+    fixture_view_t view;
+    assert(fixture_state_selected(&view) && view.fresh_level);
+    ble_driver_on_amaran_status(2, -55, &st);
+    f->intensity = 95;
+    fixture_state_mark_edit(0);
+    clock_ms += LOCAL_GRACE_MS + 1;
+    fixture_state_drain();
+    assert(f->intensity == 95 && view.fixture.intensity == 40 && f->rssi == -55);
+    assert(!ble_driver_can_test_pulse(0));
+    ble_driver_on_amaran_status(2, -60, &st);
+    fixture_state_invalidate(0);
+    fixture_state_drain();
+    assert(f->rssi == -55 && f->intensity == 95);
+    for (int i = 0; i < FEEDBACK_CAPACITY + 3; ++i) {
+        st.intensity = 10 * i;
+        ble_driver_on_amaran_status(2, -45, &st);
+    }
+    fixture_state_drain();
+    assert(fixture_state_read(0, &view) && view.feedback_drops == 3);
+    assert(view.fixture.intensity == FEEDBACK_CAPACITY + 2);
+    fixture_overview_t overview;
+    assert(fixture_state_overview(&overview) && overview.paired_count == 1 && overview.online_mask == 1);
+    ui_busy = true;
+    assert(!fixture_state_read(0, &view) && !ble_driver_can_test_pulse(0));
+    ui_busy = false;
+    assert(!fixture_state_read(FIXTURE_COUNT, &view));
+
+    f = setup(PROTO_NANLITE_UART);
+    st.intensity = 610;
+    ble_driver_on_nanlite_uart_status(0, f->nanlite_mac, true, &st, NANLITE_OPT_BRIGHTNESS);
+    st.cct_kelvin = 3500;
+    ble_driver_on_nanlite_uart_status(0, f->nanlite_mac, true, &st, NANLITE_OPT_CCT);
+    fixture_state_drain();
+    assert(f->intensity == 61 && f->cct == 3500);
+    ble_driver_on_nanlite_uart_status(0, f->nanlite_mac, false, NULL, 0);
+    ++f->nanlite_mac[0];
+    fixture_state_drain();
+    assert(f->connected);
+    ble_driver_on_nanlite_uart_status(0, f->nanlite_mac, false, NULL, 0);
+    fixture_state_drain();
+    assert(!f->connected && !ble_driver_can_test_pulse(0));
 }
 
 static void dispatch_command(void) {
@@ -137,6 +197,7 @@ static void test_global_edits(void) {
     fixture_t *f = setup(PROTO_AMARAN_MESH);
     amaran_status_t st = {.valid=true, .on=true, .intensity=800, .cct_kelvin=5600};
     ble_driver_on_amaran_status(2, -50, &st);
+    fixture_state_drain();
     assert(ble_driver_can_test_pulse(0));
     g_console.master_dimmer = 50;
     ble_mock_emit_master(50, false);
@@ -147,6 +208,7 @@ static void test_global_edits(void) {
     g_console.master_dimmer = 100;
     ble_mock_emit_master(100, true);
     ble_driver_on_amaran_status(2, -50, &st);
+    fixture_state_drain();
     assert(f->intensity == 80 && !ble_driver_can_test_pulse(0));
     dispatch_command();
     assert(sends == 2 && last_level == 80);
@@ -161,11 +223,28 @@ static void test_global_edits(void) {
     clock_ms += 5000;
     st.on = false;
     ble_driver_on_amaran_status(2, -55, &st);
+    fixture_state_drain();
     g_console.blackout = false;
     ble_mock_emit_blackout(false);
     ble_driver_on_amaran_status(2, -55, &st);
+    fixture_state_drain();
     dispatch_command();
     assert(f->on && f->intensity == 80 && sends == 4 && last_level == 100);
+}
+
+static void edit_during_power_on(int ms) {
+    assert(ms == 100);
+    g_console.fixtures[0].intensity = 50;
+    g_console.master_dimmer = 50;
+}
+
+static void test_power_snapshot(void) {
+    fixture_t *f = setup(PROTO_GODOX_MESH);
+    ble_emit_power(f);
+    on_delay = edit_during_power_on;
+    dispatch_command();
+    on_delay = NULL;
+    assert(sends == 2 && last_level == 25);
 }
 
 static void change_on_retry(int ms) {
@@ -176,6 +255,7 @@ static void test_pulse(void) {
     amaran_status_t st = {.valid=true, .intensity=800, .on=true, .cct_kelvin=5600};
     fixture_t *f = setup(PROTO_AMARAN_MESH);
     ble_driver_on_amaran_status(2, -45, &st);
+    fixture_state_drain();
     assert(ble_driver_can_test_pulse(0));
     f->cct = 4500;
     assert(!ble_driver_can_test_pulse(0));
@@ -188,6 +268,7 @@ static void test_pulse(void) {
     on_delay = NULL;
     setup(PROTO_AMARAN_MESH);
     ble_driver_on_amaran_status(2, -45, &st);
+    fixture_state_drain();
     result = ble_driver_test_pulse(0);
     assert(!strcmp(result.status, "sent") && result.restore_sent && sends == 3 && last_level == 80);
 }
@@ -195,6 +276,8 @@ static void test_pulse(void) {
 int main(void) {
     ble_mock_driver_start();
     test_feedback();
+    test_buffered_feedback();
+    test_power_snapshot();
     test_dispatch(PROTO_AMARAN_MESH);
     test_dispatch(PROTO_NANLITE_MESH);
     test_dispatch(PROTO_NANLITE_UART);

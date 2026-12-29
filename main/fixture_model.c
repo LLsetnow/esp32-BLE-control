@@ -1,4 +1,4 @@
-#include "fixture_model.h"
+#include "fixture_internal.h"
 #include "ui_text.h"
 #include "amaran_mesh.h"
 #include "godox.h"
@@ -284,6 +284,7 @@ static void init_default_scenes(void) {
 }
 
 void console_model_reset_defaults(void) {
+    for (int i = 0; i < FIXTURE_COUNT; ++i) fixture_state_invalidate(i);
     init_default_fixtures();
     init_default_scenes();
     g_console.active_tab = TAB_CONTROL;
@@ -347,9 +348,7 @@ bool console_model_load_scenes_nvs(void) {
 }
 
 uint8_t fixture_get_effective_intensity(const fixture_t *f) {
-    if (!f) return 0;
-    if (f->type == FIXTURE_TYPE_FLASH) return f->power_idx;
-    return (uint8_t)((f->intensity * g_console.master_dimmer + 50) / 100);
+    return fixture_scaled_intensity(f, g_console.master_dimmer);
 }
 
 uint32_t cct_to_rgb24(uint16_t cct) {
@@ -570,8 +569,10 @@ void console_model_sync_amaran_cfg(void) {
                                      is_nl_mesh ? PROTO_NANLITE_MESH :
                                      gd ? PROTO_GODOX_MESH : PROTO_AMARAN_MESH;
         bool mac_changed = is_nl && memcmp(f->nanlite_mac, cfg->slot_mac[i], 6);
-        if (!is_paired || mac_changed || f->mesh_addr != cfg->slot_addr[i] || kind != f->godox_kind ||
-            f->proto != next_proto || f->nanlite_model != nl_model) {
+        bool changed = is_paired != f->paired || mac_changed || f->mesh_addr != cfg->slot_addr[i] ||
+                       kind != f->godox_kind || f->proto != next_proto || f->nanlite_model != nl_model;
+        if (changed && (is_paired || f->paired)) fixture_state_invalidate(i);
+        if (!is_paired || changed) {
             f->godox_kind = kind;
             f->nanlite_model = is_nl ? nl_model : 0;
             f->power_source = GD_POWER_UNKNOWN;
