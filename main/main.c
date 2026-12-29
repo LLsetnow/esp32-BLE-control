@@ -1,3 +1,4 @@
+#include "console_ota.h"
 #include <stdio.h>
 #include "esp_err.h"
 #include "esp_heap_caps.h"
@@ -22,6 +23,7 @@ static const char *TAG = "MAIN";
 
 void app_main(void) {
     // 1. Start binary-safe USB-Serial-JTAG bridge first for logging + SNAP + MESH CLI
+    bool updating = console_ota_take_request();
     debug_bridge_start();
 
     ESP_LOGI(TAG, "========================================================");
@@ -40,7 +42,11 @@ void app_main(void) {
     ESP_ERROR_CHECK(ch422g_reset_touch_int_low());
 
     // 4. Probe GT911 capacitive touch controller
-    gt911_init(i2c_bus);
+    esp_err_t touch_err = gt911_init(i2c_bus);
+    if (updating) {
+        console_ota_run();
+        return;
+    }
 
     // 5. Load Fixture & Scene model (defaults + NVS)
     console_model_init();
@@ -65,6 +71,8 @@ void app_main(void) {
     // Ensure backlight is ON after first frame is rendered
     ch422g_set_backlight(true);
 
+    console_ota_check_boot(mesh_err == ESP_OK && nl_err == ESP_OK && touch_err == ESP_OK &&
+                           display_lvgl_get_stats().frames > 0);
     ESP_LOGI(TAG, "Ready! PSRAM free=%u KB, SRAM free=%u KB | Mesh=%s",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),

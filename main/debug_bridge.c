@@ -1,3 +1,6 @@
+#include "console_ota.h"
+#include "esp_app_desc.h"
+#include "esp_ota_ops.h"
 #include "debug_bridge.h"
 #include "ble_mock_driver.h"
 #include "amaran_mesh.h"
@@ -536,6 +539,21 @@ static void process_command(const char *line) {
     }
     if (strcmp(line, "SNAP") == 0) {
         handle_snap();
+        return;
+    }
+    if (strcmp(line, "OTA STATUS") == 0) {
+        const esp_partition_t *running = esp_ota_get_running_partition();
+        debug_reply("OTA mode=%s version=%s slot=%s available=%u\n",
+                    console_ota_active() ? "update" : "normal",
+                    esp_app_get_description()->version, running->label, console_ota_available());
+        return;
+    }
+    if (console_ota_active()) {
+        // Keep diagnostics read-only. Installation requires a physical press.
+        if (!strcmp(line, "OTA CANCEL")) {
+            console_ota_cancel();
+            debug_reply("OK:OTA_CANCEL\n");
+        } else debug_reply("ERR:OTA_ACTIVE\n");
         return;
     }
     if (strcmp(line, "STATE") == 0) {

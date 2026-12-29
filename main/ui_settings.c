@@ -1,3 +1,5 @@
+#include "console_ota.h"
+#include "scene_fade.h"
 #include "ui_internal.h"
 
 static lv_timer_t *s_reconnect_timer = NULL;
@@ -44,6 +46,18 @@ static void on_sleep_click(lv_event_t *e) {
                     (sm == SLEEP_1M ? "自动息屏时间 -> 1 分钟" : "自动息屏时间 -> 5 分钟");
     ble_mock_emit_sys(s);
     ui_render_settings_page();
+}
+
+static void on_ota_hold(lv_event_t *e) {
+    (void)e;
+    amaran_mesh_stats_t stats;
+    amaran_pair_status_t pair;
+    amaran_mesh_get_stats(&stats);
+    amaran_mesh_get_pair_status(&pair);
+    if (!console_ota_available()) ui_console_show_toast(UI_OTA_UNAVAILABLE);
+    else if (stats.scanning || amaran_pair_is_active(pair.state) || scene_fade_active())
+        ui_console_show_toast(UI_OTA_BUSY);
+    else console_ota_request();
 }
 
 static void on_factory_reset_click(lv_event_t *e) {
@@ -216,8 +230,8 @@ void ui_render_settings_page(void) {
 
     lv_obj_t *breset = lv_obj_create(c3);
     ui_style_clean_box(breset);
-    lv_obj_set_size(breset, 349, 44);
-    lv_obj_align(breset, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_size(breset, 166, 44);
+    lv_obj_align(breset, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_set_style_radius(breset, 10, 0);
     lv_obj_set_style_bg_color(breset, COL_RED_DARK, 0);
     lv_obj_set_style_bg_opa(breset, LV_OPA_COVER, 0);
@@ -231,6 +245,23 @@ void ui_render_settings_page(void) {
     lv_obj_set_style_text_font(brl, &ui_font_14, 0);
     lv_obj_set_style_text_color(brl, COL_RED_TEXT, 0);
     lv_obj_center(brl);
+
+    lv_obj_t *update = lv_obj_create(c3);
+    ui_style_clean_box(update);
+    lv_obj_set_size(update, 169, 44);
+    lv_obj_align(update, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    lv_obj_set_style_radius(update, 10, 0);
+    lv_obj_set_style_bg_color(update, COL_BG_ELEVATED, 0);
+    lv_obj_set_style_bg_opa(update, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(update, 1, 0);
+    lv_obj_set_style_border_color(update, COL_BORDER, 0);
+    lv_obj_set_clickable(update, true);
+    lv_obj_add_event_cb(update, on_ota_hold, LV_EVENT_LONG_PRESSED, NULL);
+    lv_obj_t *update_label = lv_label_create(update);
+    lv_label_set_text(update_label, UI_OTA_ENTRY);
+    lv_obj_set_style_text_font(update_label, &ui_font_14, 0);
+    lv_obj_set_style_text_color(update_label, COL_AMBER, 0);
+    lv_obj_center(update_label);
 
     // Right Column (x=407, w=379, h=408): BLE Node Status
     lv_obj_t *rc = lv_obj_create(ui_content());

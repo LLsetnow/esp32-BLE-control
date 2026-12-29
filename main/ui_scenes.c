@@ -1,4 +1,13 @@
+#include "scene_fade.h"
 #include "ui_internal.h"
+
+static const uint16_t s_duration[] = {0, 500, 1000, 2000, 3000, 5000, 10000};
+static unsigned s_selected;
+
+static void select_duration(lv_event_t *e) {
+    s_selected = (uintptr_t)lv_event_get_user_data(e);
+    ui_render_scenes_page();
+}
 
 // Scene long-press tracking
 typedef struct {
@@ -41,7 +50,7 @@ static void scene_hold_timer_cb(lv_timer_t *t) {
         scene_save_current(sid);
         ble_mock_emit_scene_save(&g_console.scenes[sid]);
         char msg[64];
-        snprintf(msg, sizeof(msg), "已保存当前灯光至：%s", g_console.scenes[sid].name);
+        snprintf(msg, sizeof(msg), UI_SCENE_SAVED, g_console.scenes[sid].name);
         ui_console_show_toast(msg);
         ui_render_scenes_page();
     }
@@ -69,10 +78,9 @@ static void on_scene_card_event(lv_event_t *e) {
         if (ctx->progress_bar) lv_obj_set_width(ctx->progress_bar, 0);
 
         if (code == LV_EVENT_RELEASED && !ctx->saved && was_holding) {
-            scene_apply(sid);
-            ble_mock_emit_scene_apply(&g_console.scenes[sid]);
+            scene_fade_start(sid, s_duration[s_selected], lv_tick_get());
             char msg[64];
-            snprintf(msg, sizeof(msg), "已应用场景：%s", g_console.scenes[sid].name);
+            snprintf(msg, sizeof(msg), s_selected ? UI_FADE_STARTED : UI_SCENE_APPLIED, g_console.scenes[sid].name);
             ui_console_show_toast(msg);
             ui_render_screen();
         }
@@ -91,8 +99,8 @@ void ui_render_scenes_page(void) {
 
         lv_obj_t *card = lv_obj_create(ui_content());
         ui_style_clean_box(card);
-        lv_obj_set_pos(card, 14 + col * 261, 14 + row * 192);
-        lv_obj_set_size(card, 249, 180);
+        lv_obj_set_pos(card, 14 + col * 261, 12 + row * 184);
+        lv_obj_set_size(card, 249, 172);
         lv_obj_set_style_bg_color(card, is_act ? COL_BG_ELEVATED : COL_BG_CARD, 0);
         lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(card, 14, 0);
@@ -138,7 +146,7 @@ void ui_render_scenes_page(void) {
         // Footer divider
         lv_obj_t *fdiv = lv_obj_create(card);
         ui_style_clean_box(fdiv);
-        lv_obj_set_pos(fdiv, 14, 132);
+        lv_obj_set_pos(fdiv, 14, 125);
         lv_obj_set_size(fdiv, 221, 1);
         lv_obj_set_style_bg_color(fdiv, COL_BORDER, 0);
         lv_obj_set_style_bg_opa(fdiv, LV_OPA_COVER, 0);
@@ -149,7 +157,7 @@ void ui_render_scenes_page(void) {
             uint32_t c24 = snapshot_get_color24(&g_console.fixtures[k], &sc->snaps[k]);
             lv_obj_t *dot = lv_obj_create(card);
             ui_style_clean_box(dot);
-            lv_obj_set_pos(dot, 14 + (k % 5) * 17, 139 + (k / 5) * 15);
+            lv_obj_set_pos(dot, 14 + (k % 5) * 17, 132 + (k / 5) * 15);
             lv_obj_set_size(dot, 11, 11);
             lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
             lv_obj_set_style_bg_color(dot, lv_color_hex(c24), 0);
@@ -177,9 +185,34 @@ void ui_render_scenes_page(void) {
         s_scene_press[i].progress_bar = pbar;
     }
 
+    lv_obj_t *caption = lv_label_create(ui_content());
+    lv_label_set_text(caption, UI_FADE_TIME);
+    lv_obj_set_pos(caption, 16, 394);
+    lv_obj_set_style_text_font(caption, &ui_font_14, 0);
+    lv_obj_set_style_text_color(caption, COL_TEXT_MAIN, 0);
+    for (unsigned i = 0; i < sizeof(s_duration) / sizeof(s_duration[0]); ++i) {
+        bool active = i == s_selected;
+        lv_obj_t *button = lv_obj_create(ui_content());
+        ui_style_clean_box(button);
+        lv_obj_set_pos(button, 90 + i * 68, 384);
+        lv_obj_set_size(button, 60, 38);
+        lv_obj_set_style_radius(button, 9, 0);
+        lv_obj_set_style_bg_color(button, active ? COL_AMBER : COL_BG_CARD, 0);
+        lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+        lv_obj_set_clickable(button, true);
+        lv_obj_add_event_cb(button, select_duration, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        lv_obj_t *label = lv_label_create(button);
+        char text[12];
+        if (s_duration[i] == 500) strcpy(text, UI_FADE_HALF);
+        else snprintf(text, sizeof(text), UI_FADE_SECONDS, s_duration[i] / 1000);
+        lv_label_set_text(label, i ? text : UI_FADE_INSTANT);
+        lv_obj_set_style_text_font(label, &ui_font_14, 0);
+        lv_obj_set_style_text_color(label, active ? COL_BG_SCREEN : COL_TEXT_MAIN, 0);
+        lv_obj_center(label);
+    }
     lv_obj_t *foot = lv_label_create(ui_content());
-    lv_label_set_text(foot, "单击卡片一键应用全部灯具参数与总推子比例 · 长按 1.2 秒覆盖保存当前布光");
+    lv_label_set_text(foot, UI_FADE_HINT);
     lv_obj_set_style_text_font(foot, &ui_font_12, 0);
-    lv_obj_set_style_text_color(foot, COL_TEXT_DIM, 0);
-    lv_obj_align(foot, LV_ALIGN_BOTTOM_MID, 0, -10);
+    lv_obj_set_style_text_color(foot, COL_TEXT_MUTED, 0);
+    lv_obj_align(foot, LV_ALIGN_BOTTOM_RIGHT, -16, -25);
 }

@@ -1,3 +1,4 @@
+#include "scene_fade.h"
 #include "fixture_internal.h"
 #include "ui_text.h"
 #include "amaran_mesh.h"
@@ -284,6 +285,7 @@ static void init_default_scenes(void) {
 }
 
 void console_model_reset_defaults(void) {
+    scene_fade_cancel();
     for (int i = 0; i < FIXTURE_COUNT; ++i) fixture_state_invalidate(i);
     init_default_fixtures();
     init_default_scenes();
@@ -523,6 +525,7 @@ void scene_apply(uint8_t scene_id) {
 }
 
 void scene_save_current(uint8_t scene_id) {
+    scene_fade_cancel();
     if (scene_id >= SCENE_COUNT) return;
     scene_t *sc = &g_console.scenes[scene_id];
     sc->master_dimmer = g_console.master_dimmer;
@@ -571,7 +574,10 @@ void console_model_sync_amaran_cfg(void) {
         bool mac_changed = is_nl && memcmp(f->nanlite_mac, cfg->slot_mac[i], 6);
         bool changed = is_paired != f->paired || mac_changed || f->mesh_addr != cfg->slot_addr[i] ||
                        kind != f->godox_kind || f->proto != next_proto || f->nanlite_model != nl_model;
-        if (changed && (is_paired || f->paired)) fixture_state_invalidate(i);
+        if (changed && (is_paired || f->paired)) {
+            scene_fade_cancel();
+            fixture_state_invalidate(i);
+        }
         if (!is_paired || changed) {
             f->godox_kind = kind;
             f->nanlite_model = is_nl ? nl_model : 0;
