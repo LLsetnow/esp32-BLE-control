@@ -69,6 +69,15 @@ static esp_err_t send_telink_raw(uint16_t dst, uint8_t *payload, size_t len) {
     return send_access(dst, AMARAN_TELINK_OPCODE, payload, len);
 }
 
+// Continuous FX must not restart the post-edit refresh timer for each frame.
+// Normal background polling remains responsible for liveness.
+esp_err_t amaran_mesh_send_fx_frame(uint8_t slot, uint16_t dst, uint8_t frame[10]) {
+    if (slot >= AMARAN_SLOT_COUNT || !mesh_config.cfg.slot_paired[slot] ||
+        mesh_config.cfg.slot_addr[slot] != dst || dst < 2 || dst > 0x7fff ||
+        !frame || (frame[9] != 0x81 && frame[9] != 0x82)) return ESP_ERR_INVALID_STATE;
+    return send_telink_raw(dst, frame, 10);
+}
+
 static esp_err_t send_nanlite_mesh(uint16_t dst, uint8_t frame[NANLITE_MESH_FRAME_SIZE]) {
     int slot = mesh_nanlite_mesh_slot(dst);
     if (!mesh_runtime.bt_ready || !mesh_runtime.provisioned || !mesh_config.nl_bound || !frame || slot < 0) return ESP_ERR_INVALID_STATE;

@@ -96,3 +96,8 @@
 #define UI_OTA_CANCELLED    "已取消升级，正在重启"
 #define UI_OTA_TIMEOUT      "等待超时，正在返回原版本"
 #define UI_OTA_INIT         "正在启动蓝牙 · 控灯已暂停"
+
+#define UI_FX_OFFLINE       "灯具下线，连接后请重新点击特效"
+#define UI_FX_NEEDS_POWER   "请先开启灯具"
+#define UI_FX_BLACKOUT      "全局熄灯中"
+#define UI_FX_ZERO          "请调节亮度或总控"

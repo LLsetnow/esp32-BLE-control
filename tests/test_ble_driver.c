@@ -7,7 +7,18 @@ console_state_t g_console;
 const ad200_step_t k_ad200_steps[AD200_STEP_COUNT] = {0};
 static unsigned sends;
 static uint8_t last_level;
-static bool fail_restore;
+static bool fail_restore, scanning, fail_frame;
+static amaran_status_t last_frame;
+static unsigned fx_sends[FIXTURE_COUNT];
+
+esp_err_t amaran_mesh_send_fx_frame(uint8_t slot, uint16_t addr, uint8_t frame[10]) {
+    assert(!ui_locked && !s_feedback_lock && !s_slot_lock);
+    assert(addr == g_console.fixtures[slot].mesh_addr);
+    assert(amaran_telink_decode_status(frame, &last_frame));
+    if (fail_frame) return ESP_ERR_INVALID_STATE;
+    ++fx_sends[slot];
+    return ESP_OK;
+}
 
 static esp_err_t record(uint8_t level) {
     assert(!ui_locked && !s_feedback_lock && !s_slot_lock);
@@ -16,7 +27,7 @@ static esp_err_t record(uint8_t level) {
     return fail_restore && sends == 2 ? ESP_ERR_INVALID_STATE : ESP_OK;
 }
 bool amaran_mesh_is_ready(void) { return true; }
-void amaran_mesh_get_stats(amaran_mesh_stats_t *s) { *s = (amaran_mesh_stats_t){0}; }
+void amaran_mesh_get_stats(amaran_mesh_stats_t *s) { *s = (amaran_mesh_stats_t){.scanning=scanning}; }
 void amaran_mesh_get_pair_status(amaran_pair_status_t *p) { *p = (amaran_pair_status_t){0}; }
 bool amaran_mesh_confirm_color(uint8_t i, uint16_t addr) { (void)i; (void)addr; return false; }
 void amaran_mesh_poll_all(void) {}
@@ -348,6 +359,118 @@ static void test_pulse(void) {
     assert(!strcmp(result.status, "sent") && result.restore_sent && sends == 3 && last_level == 80);
 }
 
+static void test_fx_playback(void) {
+    fixture_t *f = setup(PROTO_AMARAN_MESH);
+    f->mode = LIGHT_MODE_FX;
+    f->fx = FX_POLICE;
+    f->fx_speed = 10;
+    g_console.master_dimmer = 50;
+    ble_mock_emit_fixture(f, "fx", BLE_UPDATE_IMMEDIATE);
+    dispatch_command();
+    assert(!sends); // No static CCT fallback.
+    dispatch_fx();
+    assert(fx_sends[0] == 1 && last_frame.is_hs && !last_frame.hue && last_frame.intensity == 400);
+    clock_ms += 40;
+    dispatch_fx();
+    assert(fx_sends[0] == 1);
+    clock_ms += 200;
+    dispatch_fx();
+    assert(fx_sends[0] == 2 && last_frame.hue == 240);
+    g_console.master_dimmer = 100;
+    ble_mock_emit_master(100, true);
+    dispatch_command();
+    assert(!sends);
+    clock_ms += 2000;
+    last_frame.on = true;
+    last_frame.intensity = 90;
+    ble_driver_on_amaran_status(2, -52, &last_frame);
+    fixture_state_drain();
+    assert(f->mode == LIGHT_MODE_FX && f->intensity == 80 && !f->hue && f->rssi == -52);
+    assert(!ble_driver_can_test_pulse(0));
+    f->fx = FX_BREATHE;
+    ble_mock_emit_fixture(f, "breathe", BLE_UPDATE_IMMEDIATE);
+    dispatch_command();
+    scanning = true;
+    dispatch_fx();
+    assert(fx_sends[0] == 2);
+    scanning = false;
+    clock_ms += 120;
+    fail_frame = true;
+    dispatch_fx();
+    fail_frame = false;
+    assert(ble_driver_fx_frames(0) == 2);
+    clock_ms += 120;
+    dispatch_fx();
+    assert(fx_sends[0] == 3 && !last_frame.is_hs);
+    g_console.blackout = true;
+    ble_mock_emit_blackout(true);
+    dispatch_command();
+    clock_ms += 200;
+    dispatch_fx();
+    assert(fx_sends[0] == 3 && sends == 1 && last_level == 0);
+    g_console.blackout = false;
+    ble_mock_emit_blackout(false);
+    dispatch_command();
+    dispatch_fx();
+    assert(fx_sends[0] == 4);
+    clock_ms += 2000;
+    amaran_status_t off = {.valid = true, .on = false};
+    ble_driver_on_amaran_status(2, -50, &off);
+    fixture_state_drain();
+    dispatch_fx();
+    assert(!f->on && fx_sends[0] == 4);
+    f->on = true;
+    ble_emit_power(f);
+    dispatch_command();
+    dispatch_fx();
+    assert(fx_sends[0] == 5);
+    f->mode = LIGHT_MODE_CCT;
+    ble_mock_emit_fixture(f, "stop", BLE_UPDATE_IMMEDIATE);
+    dispatch_command();
+    clock_ms += 200;
+    dispatch_fx();
+    assert(fx_sends[0] == 5 && last_level == 80);
+
+    f->mode = LIGHT_MODE_FX;
+    ble_mock_emit_fixture(f, "start", BLE_UPDATE_IMMEDIATE);
+    dispatch_command();
+    ++f->mesh_addr;
+    dispatch_fx();
+    assert(fx_sends[0] == 5);
+    ble_mock_emit_fixture(f, "start", BLE_UPDATE_IMMEDIATE);
+    dispatch_command();
+    clock_ms += MESH_OFFLINE_MS;
+    dispatch_fx();
+    assert(fx_sends[0] == 5 && !s_fx[0].addr);
+}
+
+static void test_fx_fairness(void) {
+    fixture_t *f = setup(PROTO_AMARAN_MESH);
+    memset(fx_sends, 0, sizeof(fx_sends));
+    f->mode = LIGHT_MODE_FX;
+    f->fx = FX_FIRE;
+    f->fx_speed = 6;
+    for (int i = 0; i < FIXTURE_COUNT; ++i) {
+        fixture_t *lamp = &g_console.fixtures[i];
+        *lamp = *f;
+        lamp->id = i;
+        lamp->mesh_addr = 2 + i;
+        ble_mock_emit_fixture(lamp, "fx", BLE_UPDATE_IMMEDIATE);
+        dispatch_command();
+    }
+    for (int i = 0; i < 200; ++i) {
+        dispatch_fx();
+        clock_ms += 15;
+    }
+    unsigned frames = 0;
+    for (int i = 0; i < FIXTURE_COUNT; ++i) {
+        assert(fx_sends[i] >= 4);
+        frames += fx_sends[i];
+    }
+    assert(frames <= 75 && !sends && !queued);
+    memset(s_fx, 0, sizeof(s_fx));
+}
+
 int main(void) {
     ble_mock_driver_start();
     test_feedback();
@@ -359,6 +482,8 @@ int main(void) {
     test_dispatch(PROTO_GODOX_MESH);
     test_fades();
     test_global_edits();
+    test_fx_playback();
+    test_fx_fairness();
     test_pulse();
     puts("BLE driver feedback and dispatch passed");
 }

@@ -19,6 +19,7 @@ typedef enum {
 } ble_cmd_type_t;
 
 void ble_mock_driver_start(void);
+uint32_t ble_driver_fx_frames(uint8_t slot);
 
 // Continuous edits share a 60 ms window per fixture, regardless of the control.
 typedef enum { BLE_UPDATE_IMMEDIATE, BLE_UPDATE_COALESCED } ble_update_policy_t;

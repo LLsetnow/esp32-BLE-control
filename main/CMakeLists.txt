@@ -9,6 +9,7 @@ idf_component_register(
         "gt911_touch.c"
         "fixture_model.c"
         "fixture_state.c"
+        "fixture_fx.c"
         "scene_fade.c"
         "amaran_telink.c"
         "amaran_profile.c"
