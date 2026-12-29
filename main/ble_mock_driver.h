@@ -20,8 +20,9 @@ typedef enum {
 
 void ble_mock_driver_start(void);
 
-// Throttle window: 60ms coalescing when throttle_slot >= 0; immediate when throttle_slot < 0
-void ble_mock_emit_fixture(const fixture_t *f, const char *action_desc, int throttle_slot);
+// Continuous edits share a 60 ms window per fixture, regardless of the control.
+typedef enum { BLE_UPDATE_IMMEDIATE, BLE_UPDATE_COALESCED } ble_update_policy_t;
+void ble_mock_emit_fixture(const fixture_t *f, const char *action_desc, ble_update_policy_t policy);
 void ble_emit_power(const fixture_t *f);
 void ble_mock_emit_master(uint8_t master_dimmer, bool immediate);
 void ble_mock_emit_blackout(bool active);

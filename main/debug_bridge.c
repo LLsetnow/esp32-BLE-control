@@ -26,17 +26,25 @@
 static SemaphoreHandle_t s_tx_mutex = NULL;
 static volatile bool s_snap_active = false;
 
-static void raw_write_all(const uint8_t *data, size_t len) {
+// A disconnected host can leave the TX ring full. Bound both stalls and
+// total capture time so the debug task can release the framebuffer and mutex.
+static bool raw_write_all(const uint8_t *data, size_t len) {
+    const int64_t deadline = esp_timer_get_time() + 15000000;
+    unsigned stalls = 0;
     size_t sent = 0;
-    while (sent < len) {
+    while (sent < len && esp_timer_get_time() < deadline) {
         size_t chunk = (len - sent > 2048) ? 2048 : (len - sent);
         int w = usb_serial_jtag_write_bytes(data + sent, chunk, pdMS_TO_TICKS(500));
         if (w > 0) {
             sent += (size_t)w;
+            stalls = 0;
+        } else if (++stalls >= 3) {
+            return false;
         } else {
             vTaskDelay(1);
         }
     }
+    return sent == len;
 }
 
 static void debug_reply(const char *fmt, ...) {
@@ -124,9 +132,10 @@ static void handle_snap(void) {
     hdr.payload_bytes = LCD_FRAME_BYTES;
     hdr.crc32 = crc;
 
-    raw_write_all((const uint8_t *)&hdr, sizeof(hdr));
-    raw_write_all(payload, LCD_FRAME_BYTES);
-    usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(500));
+    if (raw_write_all((const uint8_t *)&hdr, sizeof(hdr)) &&
+        raw_write_all(payload, LCD_FRAME_BYTES)) {
+        usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(500));
+    }
 
     heap_caps_free(cap);
     vTaskDelay(pdMS_TO_TICKS(20));
@@ -594,6 +603,7 @@ static void debug_rx_task(void *arg) {
     (void)arg;
     char line[128];
     size_t pos = 0;
+    bool invalid = false;
     uint8_t rx_buf[64];
 
     for (;;) {
@@ -604,11 +614,14 @@ static void debug_rx_task(void *arg) {
             if (c == '\r') continue;
             if (c == '\n') {
                 line[pos] = '\0';
-                if (pos > 0) {
-                    process_command(line);
-                }
+                if (invalid) debug_reply("ERR:INVALID_LINE\n");
+                else if (pos > 0) process_command(line);
                 pos = 0;
-            } else if (pos < sizeof(line) - 1) {
+                invalid = false;
+            } else if (pos >= sizeof(line) - 1 || c == '\0') {
+                // Never execute a truncated prefix of a command.
+                invalid = true;
+            } else if (!invalid) {
                 line[pos++] = c;
             }
         }
